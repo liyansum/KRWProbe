@@ -111,6 +111,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v0.6 run: `48475752268`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.6>
   - `scaler_crop` now reuses one accelerator in full-matrix order; v0.5's per-case accelerator returned `0xE00002C2` on every case.
   - SHA-256: `22be5c94012462e0f2b7fcf2f4bfb9f075bf1d08184d8479f0e85058d657186e`
+- v0.7 run: `48476643740`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.7>
+  - Exact `probe_crop_offsets` order (offset outer), offsets 0..0x7fffffff; `scaler_full` last to preserve `last_case.txt`.
+  - SHA-256: `d7dc9034359ff20e0f6dec50b03349875752eea7f1590086ec8019814b3fb464`
 
 ## Before you run
 
