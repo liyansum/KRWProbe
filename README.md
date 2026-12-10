@@ -114,6 +114,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v0.7 run: `48476643740`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.7>
   - Exact `probe_crop_offsets` order (offset outer), offsets 0..0x7fffffff; `scaler_full` last to preserve `last_case.txt`.
   - SHA-256: `d7dc9034359ff20e0f6dec50b03349875752eea7f1590086ec8019814b3fb464`
+- v0.8 run: `48477659593`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.8>
+  - Skips the confirmed extra=5 Interchange panic; tests rows=32 offset+extent OOB with 64 canaries.
+  - SHA-256: `6e297f073c0c0a185fc6943a23e0f79c526962e67abc054f27039ad6530efc55`
 
 ## Before you run
 
