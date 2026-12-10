@@ -46,3 +46,9 @@ void ProbeScaler_Crop(void) {
     int r = run_scaler_crop_sweep(offsets, (int)(sizeof(offsets) / sizeof(offsets[0])));
     [[ProbeLog shared] log:@"scaler crop: sweep returned %d", r];
 }
+
+void ProbeScaler_OOB(void) {
+    [[ProbeLog shared] log:@"scaler oob: offset+extent sweep with canaries (skip extra=5 panic)"];
+    int r = run_scaler_tile_oob();
+    [[ProbeLog shared] log:@"scaler oob: sweep returned %d", r];
+}

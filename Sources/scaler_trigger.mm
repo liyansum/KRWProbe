@@ -763,3 +763,78 @@ int run_scaler_crop_sweep(const int64_t *offsets, int count) {
     CFRelease(acc);
     return 0;
 }
+
+// Offset+extent OOB sweep: skip the known extra=5 Interchange panic, use
+// rows=32 so off + stride*rows exceeds the allocation, and scan canaries.
+int run_scaler_tile_oob(void) {
+    if (!load_iosurface() || !load_accelerator()) return -1;
+
+    if (!canaries_init()) {
+        log_both("tile_oob: canaries_init failed");
+        return -1;
+    }
+
+    IOSurfaceAcceleratorRef acc = NULL;
+    IOReturn kr = gCreate(kCFAllocatorDefault, NULL, &acc);
+    if (kr != kIOReturnSuccess || !acc) {
+        log_both("tile_oob: accelerator create fail kr=0x%x", kr);
+        canaries_release();
+        return -1;
+    }
+
+    IOSurfaceRef src = make_surface(64, 64, 'BGRA', 64 * 64 * 4, nil, nil);
+    if (!src) {
+        log_both("tile_oob: src surface fail");
+        CFRelease(acc);
+        canaries_release();
+        return -1;
+    }
+
+    NSArray *extras = @[
+        @{ @"IOSurfaceAddressFormat": @"kIOSurfaceAddressFormatTiled" },
+        @{ @"IOSurfaceAddressFormat": @1 },
+        @{ @"kIOSurfaceAddressFormatTiled": @YES },
+        @{ @"IOSurfaceCompressionType": @"kIOSurfaceCompressionTypeAGX" },
+        @{ @"IOSurfaceAddressFormat": @"kIOSurfaceAddressFormatTiled",
+           @"IOSurfaceCompressionType": @"kIOSurfaceCompressionTypeAGX" },
+    ];
+
+    struct { uint32_t alloc; uint32_t bpr; uint32_t rows; uint64_t off; } cases[] = {
+        { 0x1000, 0x40, 32, 0xc00 },
+        { 0x2000, 0x40, 32, 0x1c00 },
+        { 0x4000, 0x200, 32, 0x3c00 },
+    };
+
+    uint32_t cmd = 0;
+    for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ci++) {
+        for (size_t ei = 0; ei < extras.count; ei++) {
+            uint64_t extent = (uint64_t)cases[ci].bpr * cases[ci].rows;
+            NSDictionary *plane = plane_dict(64, cases[ci].rows, cases[ci].bpr,
+                                            cases[ci].off, extent);
+            IOSurfaceRef dst = make_surface(64, cases[ci].rows, 'BGRA',
+                                            cases[ci].alloc, extras[ei], @[ plane ]);
+            if (!dst) {
+                log_both("tile_oob: dst fail case=%zu extra=%zu", ci, ei);
+                continue;
+            }
+
+            CropU32_8 crop = { 0, 0, 64, cases[ci].rows, 0, 0, 32, 16 };
+            mark_case("tile_oob", "compressed-plane", (int64_t)cases[ci].off,
+                      cases[ci].alloc, cases[ci].bpr, cases[ci].rows);
+            kr = call_transform(acc, src, dst, &crop, &cmd);
+            log_case("tile_oob", "compressed-plane", (int64_t)cases[ci].off,
+                     cases[ci].alloc, cases[ci].bpr, cases[ci].rows, kr, cmd);
+
+            int changed = canaries_check();
+            log_both("tile_oob case=%zu extra=%zu off=0x%llx alloc=0x%x bpr=0x%x rows=%u kr=0x%x canary_changed=%d",
+                     ci, ei, (unsigned long long)cases[ci].off, cases[ci].alloc,
+                     cases[ci].bpr, cases[ci].rows, kr, changed);
+            CFRelease(dst);
+        }
+    }
+
+    CFRelease(src);
+    CFRelease(acc);
+    canaries_release();
+    return 0;
+}

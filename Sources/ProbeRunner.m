@@ -20,7 +20,7 @@
 }
 
 - (NSArray<NSString *> *)riskyNames {
-    return @[ @"iosurface_uaf", @"iosurface_spray", @"scaler_crop", @"scaler_tile", @"igmp_uaf", @"scaler_full" ];
+    return @[ @"iosurface_uaf", @"iosurface_spray", @"scaler_oob", @"igmp_uaf" ];
 }
 
 - (void)runSafeQueue {
@@ -28,7 +28,7 @@
 }
 
 - (void)runRiskyQueue {
-    [self runQueue:self.riskyNames key:@"riskyIndexV6"];
+    [self runQueue:self.riskyNames key:@"riskyIndexV7"];
 }
 
 - (void)runQueue:(NSArray<NSString *> *)names key:(NSString *)key {
@@ -91,12 +91,13 @@
     if ([name isEqualToString:@"scaler_full"])         { ProbeScaler_Full(); return; }
     if ([name isEqualToString:@"scaler_repro"])        { ProbeScaler_Repro(); return; }
     if ([name isEqualToString:@"scaler_crop"])         { ProbeScaler_Crop(); return; }
+    if ([name isEqualToString:@"scaler_oob"])          { ProbeScaler_OOB(); return; }
     [[ProbeLog shared] log:@"unknown probe %@", name];
 }
 
 - (void)reset {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    for (NSString *key in @[ @"safeIndex", @"riskyIndex", @"riskyIndexV6", @"safeIndex.last", @"riskyIndex.last", @"riskyIndexV6.last" ]) {
+    for (NSString *key in @[ @"safeIndex", @"riskyIndex", @"riskyIndexV7", @"safeIndex.last", @"riskyIndex.last", @"riskyIndexV7.last" ]) {
         [d removeObjectForKey:key];
     }
     [d synchronize];
@@ -106,9 +107,9 @@
 - (NSString *)status {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     NSInteger s = [d integerForKey:@"safeIndex"];
-    NSInteger r = [d integerForKey:@"riskyIndexV6"];
+    NSInteger r = [d integerForKey:@"riskyIndexV7"];
     NSString *sl = [d stringForKey:@"safeIndex.last"];
-    NSString *rl = [d stringForKey:@"riskyIndexV6.last"];
+    NSString *rl = [d stringForKey:@"riskyIndexV7.last"];
     return [NSString stringWithFormat:@"safe=%ld/%lu last=%@  risky=%ld/%lu last=%@",
             (long)s, (unsigned long)self.safeNames.count, sl ?: @"-",
             (long)r, (unsigned long)self.riskyNames.count, rl ?: @"-"];

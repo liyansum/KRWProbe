@@ -22,5 +22,6 @@ void ProbeScaler_Tile(void);
 void ProbeScaler_Full(void);
 void ProbeScaler_Repro(void);
 void ProbeScaler_Crop(void);
+void ProbeScaler_OOB(void);
 
 NS_ASSUME_NONNULL_END
