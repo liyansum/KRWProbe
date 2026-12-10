@@ -20,7 +20,7 @@
 }
 
 - (NSArray<NSString *> *)riskyNames {
-    return @[ @"iosurface_uaf", @"f1oob", @"iogpu_race",
+    return @[ @"iosurface_uaf", @"f1oob", @"iogpu_race", @"avd_decode",
               @"vt_ps11_1080_10_check", @"vt_ps11_1080_21_check" ];
 }
 
@@ -211,6 +211,7 @@ static NSString *QueueStamp(void) {
     if ([name isEqualToString:@"vt_mctf"])             { ProbeVT_MCTF(); return; }
     if ([name isEqualToString:@"vt_aux"])              { ProbeVT_Aux(); return; }
     if ([name isEqualToString:@"infoleak"])            { ProbeInfoLeak(); return; }
+    if ([name isEqualToString:@"avd_decode"])          { ProbeAVD_Decode(); return; }
     if ([name isEqualToString:@"ave_open"])            { ProbeAVE_Open(); return; }
     if ([name isEqualToString:@"ave_params"])          { ProbeAVE_Params(); return; }
     if ([name isEqualToString:@"ane_load"])            { ProbeANE_Load(); return; }

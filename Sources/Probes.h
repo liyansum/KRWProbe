@@ -42,6 +42,8 @@ void ProbeVT_MCTF(void);
 void ProbeVT_Aux(void);
 void ProbeInfoLeak(void);
 
+void ProbeAVD_Decode(void);
+
 void ProbeAVE_Open(void);
 void ProbeAVE_Params(void);
 
