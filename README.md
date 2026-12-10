@@ -126,6 +126,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v1.1 run: `48480283676`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.1>
   - Adds "Share all logs (zip)" via a store-only ZIP writer.
   - SHA-256: `6cf157e549c8bce6358f73c9f67c04dd56d23782f8896f1432f5ab9c34c73615`
+- v1.2 run: `48482175660`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.2>
+  - Adds `vt_dims` (extreme H.264/HEVC dimensions) and per-victim `F1OOB` gpuAddress targeting.
+  - SHA-256: `73b7b1066547107b28a6f4bcfa04a9094611d531376b7b1c124a933c40f95156`
 
 ## Before you run
 
