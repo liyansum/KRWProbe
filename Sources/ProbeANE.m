@@ -17,8 +17,15 @@
 
 static NSString *ANE_PathForBase(NSString *base) {
     NSBundle *b = [NSBundle mainBundle];
-    NSString *p = [b pathForResource:base ofType:@"hwx" inDirectory:@"ane"];
-    if (!p) p = [b pathForResource:base ofType:@"hwx"];
+    // New layout: each variant is a folder reference containing
+    // model.espresso.net / model.H15.espresso.hwx.
+    NSString *p = [b pathForResource:base ofType:nil inDirectory:@"ane_models"];
+    if (!p) p = [b pathForResource:base ofType:nil];
+    if (!p) {
+        // Old flat layout fallback.
+        NSString *hwx = [b pathForResource:base ofType:@"hwx"];
+        if (hwx) p = [hwx stringByDeletingLastPathComponent];
+    }
     return p;
 }
 
@@ -42,8 +49,8 @@ static BOOL ANE_LoadBase(NSString *base, NSString *tag) {
         [log log:@"ANE %@: resource not found", base];
         return NO;
     }
-    NSURL *url = [NSURL fileURLWithPath:path];
-    [log log:@"ANE %@: model path=%@", base, path];
+    NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
+    [log log:@"ANE %@: model dir=%@", base, path];
 
     SEL modelSel = sel_registerName("modelAtURL:key:");
     if (![modelClass respondsToSelector:modelSel]) {
@@ -51,11 +58,6 @@ static BOOL ANE_LoadBase(NSString *base, NSString *tag) {
         return NO;
     }
     id model = ((id (*)(id, SEL, id, id))objc_msgSend)(modelClass, modelSel, url, tag);
-    if (!model) {
-        NSURL *dir = [url URLByDeletingLastPathComponent];
-        [log log:@"ANE %@: modelAtURL(file) nil, retry directory=%@", base, dir.path];
-        model = ((id (*)(id, SEL, id, id))objc_msgSend)(modelClass, modelSel, dir, tag);
-    }
     if (!model) {
         [log log:@"ANE %@: modelAtURL returned nil", base];
         return NO;

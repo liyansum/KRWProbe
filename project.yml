@@ -20,7 +20,20 @@ targets:
     platform: iOS
     sources:
       - path: Sources
-      - path: Resources/ane
+      - path: Resources/ane_models/ane_original
+        type: folder
+        buildPhase: resources
+      - path: Resources/ane_models/ane_text_kernel
+        type: folder
+        buildPhase: resources
+      - path: Resources/ane_models/ane_text_ane
+        type: folder
+        buildPhase: resources
+      - path: Resources/ane_models/ane_fvmlib_kernel
+        type: folder
+        buildPhase: resources
+      - path: Resources/ane_models/ane_all_kernel
+        type: folder
         buildPhase: resources
     settings:
       base:

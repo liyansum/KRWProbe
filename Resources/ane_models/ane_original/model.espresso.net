@@ -1,0 +1,770 @@
+{
+  "storage" : "cnn_frame_enhancer_96p.espresso.weights",
+  "analyses" : {
+
+  },
+  "properties" : {
+    "mldb_token" : "mldb-nwypmmoy9o"
+  },
+  "configurations" : {
+    "res_96x96" : {
+      "input_shapes" : {
+        "t_0" : {
+          "k" : 6,
+          "w" : 48,
+          "n" : 1,
+          "h" : 48
+        }
+      }
+    },
+    "res_192x112" : {
+      "input_shapes" : {
+        "t_0" : {
+          "k" : 6,
+          "w" : 96,
+          "n" : 1,
+          "h" : 56
+        }
+      }
+    }
+  },
+  "format_version" : 200,
+  "layers" : [
+    {
+      "pad_r" : 1,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 1,
+      "pad_l" : 1,
+      "top" : "t_1",
+      "blob_weights" : 3,
+      "K" : 6,
+      "blob_biases" : 1,
+      "name" : "convolution_0",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 1,
+      "has_biases" : 1,
+      "C" : 64,
+      "bottom" : "t_0",
+      "weights" : {
+
+      },
+      "Nx" : 3,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 3,
+      "n_parallel" : 1
+    },
+    {
+      "pad_r" : 1,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 1,
+      "pad_l" : 1,
+      "top" : "t_2",
+      "blob_weights" : 7,
+      "K" : 64,
+      "blob_biases" : 5,
+      "name" : "convolution_1",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 1,
+      "has_biases" : 1,
+      "C" : 64,
+      "bottom" : "t_1",
+      "weights" : {
+
+      },
+      "Nx" : 3,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 3,
+      "n_parallel" : 1
+    },
+    {
+      "pad_r" : 1,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 1,
+      "pad_l" : 1,
+      "top" : "t_3",
+      "blob_weights" : 11,
+      "K" : 64,
+      "blob_biases" : 9,
+      "name" : "convolution_2",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 1,
+      "has_biases" : 1,
+      "C" : 16,
+      "bottom" : "t_2",
+      "weights" : {
+
+      },
+      "Nx" : 3,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 3,
+      "n_parallel" : 1
+    },
+    {
+      "bottom" : "t_3",
+      "weights" : {
+
+      },
+      "mode" : 0,
+      "debug_info" : "",
+      "top" : "t_4",
+      "type" : "activation",
+      "name" : "activation_0"
+    },
+    {
+      "weights" : {
+
+      },
+      "debug_info" : "",
+      "top" : "t_5",
+      "type" : "concat",
+      "name" : "concat_0",
+      "bottom" : "t_2,t_4"
+    },
+    {
+      "pad_r" : 1,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 1,
+      "pad_l" : 1,
+      "top" : "t_6",
+      "blob_weights" : 15,
+      "K" : 80,
+      "blob_biases" : 13,
+      "name" : "convolution_3",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 1,
+      "has_biases" : 1,
+      "C" : 16,
+      "bottom" : "t_5",
+      "weights" : {
+
+      },
+      "Nx" : 3,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 3,
+      "n_parallel" : 1
+    },
+    {
+      "bottom" : "t_6",
+      "weights" : {
+
+      },
+      "mode" : 0,
+      "debug_info" : "",
+      "top" : "t_7",
+      "type" : "activation",
+      "name" : "activation_1"
+    },
+    {
+      "weights" : {
+
+      },
+      "debug_info" : "",
+      "top" : "t_8",
+      "type" : "concat",
+      "name" : "concat_1",
+      "bottom" : "t_5,t_7"
+    },
+    {
+      "pad_r" : 1,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 1,
+      "pad_l" : 1,
+      "top" : "t_9",
+      "blob_weights" : 19,
+      "K" : 96,
+      "blob_biases" : 17,
+      "name" : "convolution_4",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 1,
+      "has_biases" : 1,
+      "C" : 16,
+      "bottom" : "t_8",
+      "weights" : {
+
+      },
+      "Nx" : 3,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 3,
+      "n_parallel" : 1
+    },
+    {
+      "bottom" : "t_9",
+      "weights" : {
+
+      },
+      "mode" : 0,
+      "debug_info" : "",
+      "top" : "t_10",
+      "type" : "activation",
+      "name" : "activation_2"
+    },
+    {
+      "weights" : {
+
+      },
+      "debug_info" : "",
+      "top" : "t_11",
+      "type" : "concat",
+      "name" : "concat_2",
+      "bottom" : "t_8,t_10"
+    },
+    {
+      "pad_r" : 0,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 0,
+      "pad_l" : 0,
+      "top" : "t_12",
+      "blob_weights" : 23,
+      "K" : 112,
+      "blob_biases" : 21,
+      "name" : "convolution_5",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 0,
+      "has_biases" : 1,
+      "C" : 64,
+      "bottom" : "t_11",
+      "weights" : {
+
+      },
+      "Nx" : 1,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 1,
+      "n_parallel" : 1
+    },
+    {
+      "bottom" : "t_12,t_2",
+      "alpha" : 1,
+      "operation" : 0,
+      "weights" : {
+
+      },
+      "fused_relu" : 0,
+      "debug_info" : "",
+      "top" : "t_13",
+      "type" : "elementwise",
+      "name" : "elementwise_0",
+      "beta" : 0
+    },
+    {
+      "pad_r" : 1,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 1,
+      "pad_l" : 1,
+      "top" : "t_14",
+      "blob_weights" : 27,
+      "K" : 64,
+      "blob_biases" : 25,
+      "name" : "convolution_6",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 1,
+      "has_biases" : 1,
+      "C" : 16,
+      "bottom" : "t_13",
+      "weights" : {
+
+      },
+      "Nx" : 3,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 3,
+      "n_parallel" : 1
+    },
+    {
+      "bottom" : "t_14",
+      "weights" : {
+
+      },
+      "mode" : 0,
+      "debug_info" : "",
+      "top" : "t_15",
+      "type" : "activation",
+      "name" : "activation_3"
+    },
+    {
+      "weights" : {
+
+      },
+      "debug_info" : "",
+      "top" : "t_16",
+      "type" : "concat",
+      "name" : "concat_3",
+      "bottom" : "t_13,t_15"
+    },
+    {
+      "pad_r" : 1,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 1,
+      "pad_l" : 1,
+      "top" : "t_17",
+      "blob_weights" : 31,
+      "K" : 80,
+      "blob_biases" : 29,
+      "name" : "convolution_7",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 1,
+      "has_biases" : 1,
+      "C" : 16,
+      "bottom" : "t_16",
+      "weights" : {
+
+      },
+      "Nx" : 3,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 3,
+      "n_parallel" : 1
+    },
+    {
+      "bottom" : "t_17",
+      "weights" : {
+
+      },
+      "mode" : 0,
+      "debug_info" : "",
+      "top" : "t_18",
+      "type" : "activation",
+      "name" : "activation_4"
+    },
+    {
+      "weights" : {
+
+      },
+      "debug_info" : "",
+      "top" : "t_19",
+      "type" : "concat",
+      "name" : "concat_4",
+      "bottom" : "t_16,t_18"
+    },
+    {
+      "pad_r" : 1,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 1,
+      "pad_l" : 1,
+      "top" : "t_20",
+      "blob_weights" : 35,
+      "K" : 96,
+      "blob_biases" : 33,
+      "name" : "convolution_8",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 1,
+      "has_biases" : 1,
+      "C" : 16,
+      "bottom" : "t_19",
+      "weights" : {
+
+      },
+      "Nx" : 3,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 3,
+      "n_parallel" : 1
+    },
+    {
+      "bottom" : "t_20",
+      "weights" : {
+
+      },
+      "mode" : 0,
+      "debug_info" : "",
+      "top" : "t_21",
+      "type" : "activation",
+      "name" : "activation_5"
+    },
+    {
+      "weights" : {
+
+      },
+      "debug_info" : "",
+      "top" : "t_22",
+      "type" : "concat",
+      "name" : "concat_5",
+      "bottom" : "t_19,t_21"
+    },
+    {
+      "pad_r" : 0,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 0,
+      "pad_l" : 0,
+      "top" : "t_23",
+      "blob_weights" : 39,
+      "K" : 112,
+      "blob_biases" : 37,
+      "name" : "convolution_9",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 0,
+      "has_biases" : 1,
+      "C" : 64,
+      "bottom" : "t_22",
+      "weights" : {
+
+      },
+      "Nx" : 1,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 1,
+      "n_parallel" : 1
+    },
+    {
+      "bottom" : "t_23,t_13",
+      "alpha" : 1,
+      "operation" : 0,
+      "weights" : {
+
+      },
+      "fused_relu" : 0,
+      "debug_info" : "",
+      "top" : "t_24",
+      "type" : "elementwise",
+      "name" : "elementwise_1",
+      "beta" : 0
+    },
+    {
+      "weights" : {
+
+      },
+      "debug_info" : "",
+      "top" : "t_25",
+      "type" : "concat",
+      "name" : "concat_6",
+      "bottom" : "t_13,t_24"
+    },
+    {
+      "pad_r" : 0,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 0,
+      "pad_l" : 0,
+      "top" : "t_26",
+      "blob_weights" : 43,
+      "K" : 128,
+      "blob_biases" : 41,
+      "name" : "convolution_10",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 0,
+      "has_biases" : 1,
+      "C" : 64,
+      "bottom" : "t_25",
+      "weights" : {
+
+      },
+      "Nx" : 1,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 1,
+      "n_parallel" : 1
+    },
+    {
+      "pad_r" : 1,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 1,
+      "pad_l" : 1,
+      "top" : "t_27",
+      "blob_weights" : 47,
+      "K" : 64,
+      "blob_biases" : 45,
+      "name" : "convolution_11",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 1,
+      "has_biases" : 1,
+      "C" : 64,
+      "bottom" : "t_26",
+      "weights" : {
+
+      },
+      "Nx" : 3,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 3,
+      "n_parallel" : 1
+    },
+    {
+      "bottom" : "t_27,t_1",
+      "alpha" : 1,
+      "operation" : 0,
+      "weights" : {
+
+      },
+      "fused_relu" : 0,
+      "debug_info" : "",
+      "top" : "t_28",
+      "type" : "elementwise",
+      "name" : "elementwise_2",
+      "beta" : 0
+    },
+    {
+      "pad_r" : 1,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 1,
+      "pad_l" : 1,
+      "top" : "t_29",
+      "blob_weights" : 51,
+      "K" : 64,
+      "blob_biases" : 49,
+      "name" : "convolution_12",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 1,
+      "has_biases" : 1,
+      "C" : 256,
+      "bottom" : "t_28",
+      "weights" : {
+
+      },
+      "Nx" : 3,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 3,
+      "n_parallel" : 1
+    },
+    {
+      "block_size" : 2,
+      "bottom" : "t_29",
+      "weights" : {
+
+      },
+      "reverse" : 1,
+      "pixel_shuffle" : 1,
+      "debug_info" : "",
+      "top" : "t_30",
+      "type" : "space_to_depth",
+      "name" : "space_to_depth_0"
+    },
+    {
+      "pad_r" : 1,
+      "fused_relu" : 0,
+      "fused_tanh" : 0,
+      "debug_info" : "",
+      "pad_fill_mode" : 0,
+      "pad_b" : 1,
+      "pad_l" : 1,
+      "top" : "t_31",
+      "blob_weights" : 55,
+      "K" : 64,
+      "blob_biases" : 53,
+      "name" : "convolution_13",
+      "has_batch_norm" : 0,
+      "type" : "convolution",
+      "n_groups" : 1,
+      "pad_t" : 1,
+      "has_biases" : 1,
+      "C" : 6,
+      "bottom" : "t_30",
+      "weights" : {
+
+      },
+      "Nx" : 3,
+      "pad_mode" : 0,
+      "pad_value" : 0,
+      "Ny" : 3,
+      "n_parallel" : 1
+    },
+    {
+      "top" : "t_32",
+      "weights" : {
+
+      },
+      "axis" : 2,
+      "start" : 0,
+      "end" : 4,
+      "stride" : 1,
+      "mode" :0,
+      "static_size" : 1,
+      "bottom" : "t_31",
+      "debug_info" : "",
+      "type" : "slice",
+      "name" : "slice_1"
+    },
+    {
+      "block_size" : 2,
+      "bottom" : "t_32",
+      "weights" : {
+
+      },
+      "reverse" : 1,
+      "pixel_shuffle" : 1,
+      "debug_info" : "",
+      "top" : "t_34",
+      "type" : "space_to_depth",
+      "name" : "space_to_depth_1"
+    },
+    {
+      "bottom" : "t_34",
+      "alpha" : 255,
+      "operation" : 3,
+      "weights" : {
+
+      },
+      "fused_relu" : 0,
+      "debug_info" : "",
+      "top" : "y",
+      "type" : "elementwise",
+      "name" : "elementwise_0",
+      "beta" : 0
+    },
+    {
+      "bottom" : "y",
+      "alpha" : 0,
+      "operation" : 119,
+      "weights" : {
+
+      },
+      "fused_relu" : 0,
+      "debug_info" : "",
+      "top" : "output_y",
+      "type" : "elementwise",
+      "name" : "elementwise_1",
+      "beta" : 255
+    },
+    {
+      "top" : "t_33",
+      "weights" : {
+
+      },
+      "axis" : 2,
+      "start" : 4,
+      "end" : 6,
+      "stride" : 1,
+      "mode" :0,
+      "static_size" : 1,
+      "bottom" : "t_31",
+      "debug_info" : "",
+      "type" : "slice",
+      "name" : "slice_2"
+    },
+    {
+      "bottom" : "t_33,t_33",
+      "weights" : {
+
+      },
+      "nd_mode" : false,
+      "axis" : 2,
+      "top" : "t_35",
+      "type" : "general_concat",
+      "name" : "concat_0"
+    },
+    {
+      "block_size" : 2,
+      "bottom" : "t_35",
+      "weights" : {
+
+      },
+      "reverse" : 1,
+      "pixel_shuffle" : 1,
+      "debug_info" : "",
+      "top" : "t_36",
+      "type" : "space_to_depth",
+      "name" : "space_to_depth_2"
+    },
+    {
+      "bottom" : "t_36",
+      "alpha" : 0.5,
+      "operation" : 2,
+      "weights" : {
+
+      },
+      "fused_relu" : 0,
+      "debug_info" : "",
+      "top" : "uv_unbiased",
+      "type" : "elementwise",
+      "name" : "elementwise_2",
+      "beta" : 0
+    },
+    {
+      "bottom" : "uv_unbiased",
+      "alpha" : 255,
+      "operation" : 3,
+      "weights" : {
+
+      },
+      "fused_relu" : 0,
+      "debug_info" : "",
+      "top" : "uv",
+      "type" : "elementwise",
+      "name" : "elementwise_3",
+      "beta" : 0
+    },
+    {
+      "bottom" : "uv",
+      "alpha" : 0,
+      "operation" : 119,
+      "weights" : {
+
+      },
+      "fused_relu" : 0,
+      "debug_info" : "",
+      "top" : "output_uv",
+      "type" : "elementwise",
+      "name" : "elementwise_4",
+      "beta" : 255
+    }
+  ]
+}
