@@ -43,7 +43,12 @@ Risky queue (may panic):
   dead**; AVE firmware work would need a VideoToolbox indirect path.
 - `iosurface_uaf`: 200 rounds, register `kr=0`, **no panic** (expected on A16
   without MTE); needs reclaim instrumentation → added `iosurface_spray`.
-- `iosurface_spray`: 40 rounds, no panic (v0.3); no IOSurface panic log was captured.
+- `iosurface_spray`: 40 rounds, no panic (v0.3/v0.5); no IOSurface panic log was captured.
+- `scaler_crop` (v0.5): **all cases returned `0xE00002C2`** because each case
+  created and tore down its own accelerator. v0.6 reuses one accelerator in
+  full-matrix order and is the correct reproducer.
+- `scaler_repro` (v0.5): all `dst surface fail`; the compressed-tile destination
+  surface was not created. Not the full-matrix panic path.
 - `scaler_full`: **begin without end; device panicked at 12:34:35** with
   `dart-scaler` write to `DVA 0x10000004000` (PTE invalid). This is the
   crop/region field-as-page-index family, not the compressed-tile family.
@@ -100,6 +105,12 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v0.4 run: `48473886547`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.4>
   - Adds `scaler_crop` / `scaler_repro`; queue key `riskyIndexV4`.
   - SHA-256: `b346742ef478696d403db5b0b3cb808727ffbb0711d28e5ba9ebd7537618a3ff`
+- v0.5 run: `48474134064`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.5>
+  - Focused queue (UAF + Scaler, drops known-dead AVE/spec).
+  - SHA-256: `8d4e05ea46b7c9a4f9a19af25b55feb8c08f6cff578452db6aa159dae2d95c4f`
+- v0.6 run: `48475752268`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.6>
+  - `scaler_crop` now reuses one accelerator in full-matrix order; v0.5's per-case accelerator returned `0xE00002C2` on every case.
+  - SHA-256: `22be5c94012462e0f2b7fcf2f4bfb9f075bf1d08184d8479f0e85058d657186e`
 
 ## Before you run
 
