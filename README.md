@@ -79,8 +79,17 @@ Logs are in the app's Documents directory:
 ## Build
 
 The repo builds an unsigned IPA on GitHub Actions (`macos-15`, XcodeGen,
-`xcodebuild` with code signing disabled). Download the `KRWProbe-ipa` artifact,
-then sign/install with your own Apple ID (Sideloadly / AltStore / Xcode).
+`xcodebuild` with code signing disabled). The workflow is **manual-only**
+(`workflow_dispatch`) so a normal commit does not trigger a build. To build:
+
+```sh
+gh workflow run build.yml --ref main
+gh run watch
+gh run download <run-id> -n KRWProbe-ipa
+```
+
+Download the `KRWProbe-ipa` artifact, then sign/install with your own Apple ID
+(Sideloadly / AltStore / Xcode).
 
 For a local Mac:
 
@@ -94,6 +103,7 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 ## Build / release
 
 - GitHub Actions workflow: `.github/workflows/build.yml` (`macos-15`, XcodeGen, unsigned build).
+  - Trigger is `workflow_dispatch` only; commits no longer start a build or a release.
 - v0.1 run: `48469807187`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.1>
   - SHA-256: `cd7b5d49d0304f0bd829af6efd39eb66b6504cfa60c55a9241370a3594289f99`
 - v0.2 run: `48471965265`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.2>
@@ -157,6 +167,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v1.11 run: `48508486247`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.11>
   - Short 1080 sweep after the DVA curve was established: `vt_ps11_1080_21_exit` (repeat the first no-panic candidate), `vt_ps11_1080_odd2_exit` (1916x1080, +8KB DVA shift test), `vt_ps11_1080_20_exit` (optional bracket). Key `riskyIndexV17`; old-log index guard.
   - SHA-256: `8f67f9bd1649094b6bd5dd184497fc128952db251989961000662c481c357824`
+- v1.12 run: `48511968638`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.12>
+  - No-panic input-surface checksum: `vt_ps11_1080_10_check` (control) and `vt_ps11_1080_21_check` fill the input IOSurface with 0xAB, encode, wait, then count changed bytes. Detects whether the 21-ID OOB DMA write lands in the input surface. Workflow is now `workflow_dispatch` only.
+  - SHA-256: `c7206fcebdd50d589038dce4c8e94a24becffc5a5a848f322f58b00975bee4ec`
 
 ## Before you run
 

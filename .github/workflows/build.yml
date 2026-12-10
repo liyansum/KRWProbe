@@ -1,7 +1,6 @@
 name: build-krwprobe
 
 on:
-  push:
   workflow_dispatch:
 
 permissions:
