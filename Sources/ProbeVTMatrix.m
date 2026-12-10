@@ -428,6 +428,21 @@ void ProbeVT_PS11_1080_NTL8_Exit(void) {
 void ProbeVT_PS11_1080_Odd_Exit(void) {
     PSExit(@"UPS11_1080_ODD_EXIT", 11, -1, 1918, 1080, 5);
 }
+void ProbeVT_PS11_1080_Odd2_Exit(void) {
+    PSExit(@"UPS11_1080_ODD2_EXIT", 11, -1, 1916, 1080, 5);
+}
+void ProbeVT_PS11_1080_Odd3_Exit(void) {
+    PSExit(@"UPS11_1080_ODD3_EXIT", 11, -1, 1914, 1080, 5);
+}
+void ProbeVT_PS11_1080_Odd4_Exit(void) {
+    PSExit(@"UPS11_1080_ODD4_EXIT", 11, -1, 1920, 1078, 5);
+}
+void ProbeVT_PS11_1080_Odd5_Exit(void) {
+    PSExit(@"UPS11_1080_ODD5_EXIT", 11, -1, 1912, 1080, 5);
+}
+void ProbeVT_PS11_1080_20_Exit(void) {
+    PSExit(@"UPS11_1080_20_EXIT", 20, -1, 1920, 1080, 5);
+}
 
 // ---------------------------------------------------------------------------
 // ProbeVT_LayerCfg: temporal layers, slices, base layer rate, temporal-level
