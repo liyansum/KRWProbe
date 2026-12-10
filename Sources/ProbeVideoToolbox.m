@@ -237,25 +237,18 @@ void ProbeVT_Props(void) {
             CFIndex n = CFDictionaryGetCount(dict);
             if (n > 0) {
                 const void **keys = malloc(sizeof(void *) * (size_t)n);
-                if (keys) {
-                    CFDictionaryGetKeysAndValues(dict, keys, NULL);
+                const void **vals = malloc(sizeof(void *) * (size_t)n);
+                if (keys && vals) {
+                    CFDictionaryGetKeysAndValues(dict, keys, vals);
                     for (CFIndex i = 0; i < n; i++) {
                         NSString *key = (__bridge NSString *)keys[i];
                         if (![key isKindOfClass:[NSString class]]) continue;
-                        NSString *low = key.lowercaseString;
-                        BOOL interesting = [low containsString:@"layer"] ||
-                                           [low containsString:@"slice"] ||
-                                           [low containsString:@"temporal"] ||
-                                           [low containsString:@"mvhevc"] ||
-                                           [low containsString:@"vps"] ||
-                                           [low containsString:@"gop"] ||
-                                           [low containsString:@"multiview"] ||
-                                           [low containsString:@"view"];
-                        [[ProbeLog shared] log:@"VT prop %s: %@%@", names[c], key,
-                            interesting ? @"  <--" : @""];
+                        id info = (__bridge id)vals[i];
+                        [[ProbeLog shared] log:@"VT propinfo %s: %@ = %@", names[c], key, info];
                     }
-                    free(keys);
                 }
+                free(keys);
+                free(vals);
             }
             CFRelease(dict);
         }

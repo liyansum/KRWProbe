@@ -13,6 +13,10 @@ void ProbeVT_Prepare(void);
 void ProbeVT_BigFrame(void);
 void ProbeVT_MVHEVC(void);
 void ProbeVT_Props(void);
+void ProbeVT_PS(void);
+void ProbeVT_LayerCfg(void);
+void ProbeVT_MCTF(void);
+void ProbeVT_Aux(void);
 void ProbeInfoLeak(void);
 
 void ProbeAVE_Open(void);
