@@ -117,6 +117,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v0.8 run: `48477659593`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.8>
   - Skips the confirmed extra=5 Interchange panic; tests rows=32 offset+extent OOB with 64 canaries.
   - SHA-256: `6e297f073c0c0a185fc6943a23e0f79c526962e67abc054f27039ad6530efc55`
+- v0.9 run: `48478224505`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.9>
+  - Uses the real `IOSurfacePlaneCompressedTile*` private keys; v0.8 only set PlaneOffset/Size.
+  - SHA-256: `ae8a833cdc63f07188e6cd407e69b39ff570775dd4f58c13cbfe42c713bceff4`
 
 ## Before you run
 
