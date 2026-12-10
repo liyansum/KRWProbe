@@ -31,19 +31,59 @@
 }
 
 - (void)runRiskyQueue {
-    [self runQueue:self.riskyNames key:@"riskyIndexV15"];
+    [self runQueue:self.riskyNames key:@"riskyIndexV16"];
 }
 
 - (void)skipRisky {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    NSInteger i = [d integerForKey:@"riskyIndexV15"];
+    NSInteger i = [d integerForKey:@"riskyIndexV16"];
     NSInteger n = (NSInteger)self.riskyNames.count;
     if (i < 0) i = 0;
     if (i < n) i++;
-    [d setInteger:i forKey:@"riskyIndexV15"];
-    [d removeObjectForKey:@"riskyIndexV15.last"];
+    [d setInteger:i forKey:@"riskyIndexV16"];
+    [d removeObjectForKey:@"riskyIndexV16.last"];
     [d synchronize];
     [[ProbeLog shared] log:@"skip: risky queue -> %ld/%lu", (long)i, (unsigned long)n];
+}
+
+static NSString *QueueResetPath(void) {
+    NSArray *dirs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docs = dirs.firstObject ?: NSTemporaryDirectory();
+    return [docs stringByAppendingPathComponent:@"queue_reset.txt"];
+}
+
+static NSString *QueueStamp(void) {
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    return [fmt stringFromDate:[NSDate date]];
+}
+
+// Scan probes.jsonl for the highest risky index that has actually started.
+// This is independent of UserDefaults, so an exit(0)/panic probe still advances
+// the queue on the next launch. Begins before the last Reset are ignored.
+- (NSInteger)logResumeIndexForNames:(NSArray<NSString *> *)names {
+    NSString *text = [NSString stringWithContentsOfFile:[[ProbeLog shared] jsonlPath]
+                                               encoding:NSUTF8StringEncoding error:NULL];
+    if (!text.length) return -1;
+    NSString *reset = [NSString stringWithContentsOfFile:QueueResetPath()
+                                                encoding:NSUTF8StringEncoding error:NULL];
+    NSInteger maxIdx = -1;
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        if (!line.length) continue;
+        NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+        NSDictionary *obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+        if (![obj isKindOfClass:[NSDictionary class]]) continue;
+        if (![obj[@"event"] isEqualToString:@"begin"]) continue;
+        NSString *name = obj[@"name"];
+        NSNumber *idx = obj[@"index"];
+        NSString *ts = obj[@"ts"];
+        if (![name isKindOfClass:[NSString class]] || ![idx isKindOfClass:[NSNumber class]]) continue;
+        if (![names containsObject:name]) continue;
+        if (reset.length && [ts isKindOfClass:[NSString class]] &&
+            [ts compare:reset] != NSOrderedDescending) continue;
+        if (idx.integerValue > maxIdx) maxIdx = idx.integerValue;
+    }
+    return maxIdx;
 }
 
 - (void)runQueue:(NSArray<NSString *> *)names key:(NSString *)key {
@@ -57,20 +97,41 @@
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-        NSInteger start = [d integerForKey:key];
-        if (start < 0 || start >= (NSInteger)names.count) start = 0;
+        NSInteger stored = [d integerForKey:key];
+        NSInteger logMax = [self logResumeIndexForNames:names];
+        NSInteger start = stored;
+        if (logMax + 1 > start) start = logMax + 1;
+        if (start < 0) start = 0;
+
+        if (start >= (NSInteger)names.count) {
+            [[ProbeLog shared] log:@"queue %@ already complete (%ld/%lu) — Reset to rerun",
+                key, (long)start, (unsigned long)names.count];
+            @synchronized (self) { self.running = NO; }
+            return;
+        }
 
         NSString *lastKey = [key stringByAppendingString:@".last"];
         NSString *last = [d stringForKey:lastKey];
         if (last.length && start < (NSInteger)names.count && [names[start] isEqualToString:last]) {
-            [[ProbeLog shared] log:@"resume: previous probe %@ did not finish (panic?) — skipping", last];
+            [[ProbeLog shared] log:@"resume: previous probe %@ did not finish (panic/exit) — skipping", last];
             start++;
+            [d setInteger:start forKey:key];
+            [d removeObjectForKey:lastKey];
+            [d synchronize];
+        }
+        if (start >= (NSInteger)names.count) {
+            [[ProbeLog shared] log:@"queue %@ complete after skip", key];
+            @synchronized (self) { self.running = NO; }
+            return;
         }
 
         [[ProbeLog shared] log:@"queue %@ start at %ld/%lu", key, (long)start, (unsigned long)names.count];
 
         for (NSInteger i = start; i < (NSInteger)names.count; i++) {
             NSString *name = names[i];
+            // Reserve the next index before running. exit(0)/panic probes never
+            // reach the end of the loop, so this is what makes resume advance.
+            [d setInteger:i + 1 forKey:key];
             [d setObject:name forKey:lastKey];
             [d synchronize];
             [[ProbeLog shared] begin:name index:i];
@@ -78,7 +139,6 @@
                 [self runProbeNamed:name];
             }
             [[ProbeLog shared] end:name result:@"ok"];
-            [d setInteger:i + 1 forKey:key];
             [d removeObjectForKey:lastKey];
             [d synchronize];
         }
@@ -143,19 +203,21 @@
 
 - (void)reset {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    for (NSString *key in @[ @"safeIndex", @"safeIndexV3", @"safeIndexV4", @"safeIndexV5", @"safeIndexV6", @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"riskyIndexV12", @"riskyIndexV13", @"riskyIndexV14", @"riskyIndexV15", @"safeIndex.last", @"safeIndexV3.last", @"safeIndexV4.last", @"safeIndexV5.last", @"safeIndexV6.last", @"riskyIndex.last", @"riskyIndexV9.last", @"riskyIndexV10.last", @"riskyIndexV11.last", @"riskyIndexV12.last", @"riskyIndexV13.last", @"riskyIndexV14.last", @"riskyIndexV15.last" ]) {
+    for (NSString *key in @[ @"safeIndex", @"safeIndexV3", @"safeIndexV4", @"safeIndexV5", @"safeIndexV6", @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"riskyIndexV12", @"riskyIndexV13", @"riskyIndexV14", @"riskyIndexV15", @"riskyIndexV16", @"safeIndex.last", @"safeIndexV3.last", @"safeIndexV4.last", @"safeIndexV5.last", @"safeIndexV6.last", @"riskyIndex.last", @"riskyIndexV9.last", @"riskyIndexV10.last", @"riskyIndexV11.last", @"riskyIndexV12.last", @"riskyIndexV13.last", @"riskyIndexV14.last", @"riskyIndexV15.last", @"riskyIndexV16.last" ]) {
         [d removeObjectForKey:key];
     }
     [d synchronize];
+    [QueueStamp() writeToFile:QueueResetPath() atomically:YES
+                     encoding:NSUTF8StringEncoding error:NULL];
     [[ProbeLog shared] log:@"queue state reset"];
 }
 
 - (NSString *)status {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     NSInteger s = [d integerForKey:@"safeIndexV6"];
-    NSInteger r = [d integerForKey:@"riskyIndexV15"];
+    NSInteger r = [d integerForKey:@"riskyIndexV16"];
     NSString *sl = [d stringForKey:@"safeIndexV6.last"];
-    NSString *rl = [d stringForKey:@"riskyIndexV15.last"];
+    NSString *rl = [d stringForKey:@"riskyIndexV16.last"];
     return [NSString stringWithFormat:@"safe=%ld/%lu last=%@  risky=%ld/%lu last=%@",
             (long)s, (unsigned long)self.safeNames.count, sl ?: @"-",
             (long)r, (unsigned long)self.riskyNames.count, rl ?: @"-"];
