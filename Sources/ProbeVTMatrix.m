@@ -226,6 +226,87 @@ void ProbeVT_PS(void) {
 }
 
 // ---------------------------------------------------------------------------
+// Focused UserParameterSetsIds repro. 11 IDs on HEVC produced a 120-second
+// kVTSessionMalfunctionErr callback, a multi-minute CompleteFrames block, and
+// then a dart-ave PTE-invalid panic on the next AVE session create. Each probe
+// runs exactly one count so the panic (and its DVA) can be attributed.
+// ---------------------------------------------------------------------------
+static void MxEncodeLong(VTCompressionSessionRef s, int w, int h, NSString *label, int timeoutSec) {
+    NSDictionary *attrs = @{ (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{} };
+    CVPixelBufferRef pb = NULL;
+    CVReturn cv = CVPixelBufferCreate(kCFAllocatorDefault, w, h,
+                                      kCVPixelFormatType_32BGRA,
+                                      (__bridge CFDictionaryRef)attrs, &pb);
+    if (cv != kCVReturnSuccess || !pb) {
+        [[ProbeLog shared] log:@"VT ps2 [%@] pixelbuffer=%d", label, (int)cv];
+        return;
+    }
+    gMxSem = dispatch_semaphore_create(0);
+    gMxLabel = label;
+    CMTime pts = CMTimeMake(0, 30);
+    CMTime dur = CMTimeMake(1, 30);
+    NSDictionary *fp = @{ (__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES };
+    VTEncodeInfoFlags flags = 0;
+    OSStatus st = VTCompressionSessionEncodeFrame(s, pb, pts, dur,
+                                                  (__bridge CFDictionaryRef)fp, NULL, &flags);
+    [[ProbeLog shared] log:@"VT ps2 [%@] enc st=%d flags=%u (wait %ds)",
+        label, (int)st, (unsigned)flags, timeoutSec];
+    if (st == noErr) {
+        dispatch_semaphore_wait(gMxSem, dispatch_time(DISPATCH_TIME_NOW,
+                                                      (int64_t)timeoutSec * NSEC_PER_SEC));
+    }
+    CVPixelBufferRelease(pb);
+}
+
+static void PSFocused(NSString *tag, int count, int idval, int w, int h, BOOL doEncode) {
+    NSMutableArray *ids = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+    for (int i = 0; i < count; i++) [ids addObject:@(idval < 0 ? i : idval)];
+
+    NSString *encName = [tag stringByAppendingString:@"_ENC"];
+    MxWriteCase(encName);
+    [[ProbeLog shared] log:@"VT ps2 === %@ count=%d ids=%@ %dx%d encode=%d",
+        tag, count, idval < 0 ? @"0..N-1" : [NSString stringWithFormat:@"all %d", idval],
+        w, h, doEncode];
+
+    VTCompressionSessionRef s = MxCreate(0, w, h);
+    if (s) {
+        OSStatus st = VTSessionSetProperty((VTSessionRef)s,
+            CFSTR("UserParameterSetsIds"), (__bridge CFTypeRef)ids);
+        [[ProbeLog shared] log:@"VT ps2 [%@] set UPS=%d", tag, (int)st];
+        OSStatus prep = VTCompressionSessionPrepareToEncodeFrames(s);
+        [[ProbeLog shared] log:@"VT ps2 [%@] prepare=%d", tag, (int)prep];
+        if (doEncode && prep == noErr) {
+            MxEncodeLong(s, w, h, encName, 150);
+        }
+        // Deliberately leak this session: invalidating a hung AVE session can
+        // block for minutes and would hide the delayed DART fault.
+    }
+
+    NSString *dummyName = [tag stringByAppendingString:@"_DUMMY"];
+    MxWriteCase(dummyName);
+    VTCompressionSessionRef d = MxCreate(0, 64, 64);
+    if (d) {
+        OSStatus dp = VTCompressionSessionPrepareToEncodeFrames(d);
+        [[ProbeLog shared] log:@"VT ps2 [%@] dummy prepare=%d", tag, (int)dp];
+        if (dp == noErr) {
+            MxEncodeLong(d, 64, 64, dummyName, 8);
+        }
+        VTCompressionSessionInvalidate(d);
+        CFRelease(d);
+    }
+
+    sleep(30);
+    [[ProbeLog shared] log:@"VT ps2 === %@ done", tag];
+}
+
+void ProbeVT_PS10(void)      { PSFocused(@"UPS10", 10, -1, 64, 64, YES); }
+void ProbeVT_PS11(void)      { PSFocused(@"UPS11", 11, -1, 64, 64, YES); }
+void ProbeVT_PS11_63(void)   { PSFocused(@"UPS11_63", 11, 63, 64, 64, YES); }
+void ProbeVT_PS12(void)      { PSFocused(@"UPS12", 12, -1, 64, 64, YES); }
+void ProbeVT_PS11_HD(void)   { PSFocused(@"UPS11_HD", 11, -1, 1920, 1080, YES); }
+void ProbeVT_PS11_Prep(void) { PSFocused(@"UPS11_PREP", 11, -1, 64, 64, NO); }
+
+// ---------------------------------------------------------------------------
 // ProbeVT_LayerCfg: temporal layers, slices, base layer rate, temporal-level
 // combinations and the H.264 log2_max field. These map to the 27.2
 // iNumOfTemporalLayer / sSliceMap.iNum / VPS sub-layer checks.

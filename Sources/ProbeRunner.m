@@ -20,7 +20,9 @@
 }
 
 - (NSArray<NSString *> *)riskyNames {
-    return @[ @"iosurface_uaf", @"f1oob", @"iogpu_race", @"vt_ps", @"vt_layercfg", @"vt_mctf", @"vt_aux" ];
+    return @[ @"iosurface_uaf", @"f1oob", @"iogpu_race",
+              @"vt_ps10", @"vt_ps11", @"vt_ps11_63", @"vt_ps12", @"vt_ps11_hd", @"vt_ps11_prep",
+              @"vt_layercfg", @"vt_mctf", @"vt_aux" ];
 }
 
 - (void)runSafeQueue {
@@ -28,7 +30,7 @@
 }
 
 - (void)runRiskyQueue {
-    [self runQueue:self.riskyNames key:@"riskyIndexV11"];
+    [self runQueue:self.riskyNames key:@"riskyIndexV12"];
 }
 
 - (void)runQueue:(NSArray<NSString *> *)names key:(NSString *)key {
@@ -87,6 +89,12 @@
     if ([name isEqualToString:@"vt_props"])            { ProbeVT_Props(); return; }
     if ([name isEqualToString:@"vt_mvhevc"])           { ProbeVT_MVHEVC(); return; }
     if ([name isEqualToString:@"vt_ps"])               { ProbeVT_PS(); return; }
+    if ([name isEqualToString:@"vt_ps10"])             { ProbeVT_PS10(); return; }
+    if ([name isEqualToString:@"vt_ps11"])             { ProbeVT_PS11(); return; }
+    if ([name isEqualToString:@"vt_ps11_63"])          { ProbeVT_PS11_63(); return; }
+    if ([name isEqualToString:@"vt_ps12"])             { ProbeVT_PS12(); return; }
+    if ([name isEqualToString:@"vt_ps11_hd"])          { ProbeVT_PS11_HD(); return; }
+    if ([name isEqualToString:@"vt_ps11_prep"])        { ProbeVT_PS11_Prep(); return; }
     if ([name isEqualToString:@"vt_layercfg"])         { ProbeVT_LayerCfg(); return; }
     if ([name isEqualToString:@"vt_mctf"])             { ProbeVT_MCTF(); return; }
     if ([name isEqualToString:@"vt_aux"])              { ProbeVT_Aux(); return; }
@@ -112,7 +120,7 @@
 
 - (void)reset {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    for (NSString *key in @[ @"safeIndex", @"safeIndexV3", @"safeIndexV4", @"safeIndexV5", @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"safeIndex.last", @"safeIndexV3.last", @"safeIndexV4.last", @"safeIndexV5.last", @"riskyIndex.last", @"riskyIndexV9.last", @"riskyIndexV10.last", @"riskyIndexV11.last" ]) {
+    for (NSString *key in @[ @"safeIndex", @"safeIndexV3", @"safeIndexV4", @"safeIndexV5", @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"riskyIndexV12", @"safeIndex.last", @"safeIndexV3.last", @"safeIndexV4.last", @"safeIndexV5.last", @"riskyIndex.last", @"riskyIndexV9.last", @"riskyIndexV10.last", @"riskyIndexV11.last", @"riskyIndexV12.last" ]) {
         [d removeObjectForKey:key];
     }
     [d synchronize];
@@ -122,9 +130,9 @@
 - (NSString *)status {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     NSInteger s = [d integerForKey:@"safeIndexV5"];
-    NSInteger r = [d integerForKey:@"riskyIndexV11"];
+    NSInteger r = [d integerForKey:@"riskyIndexV12"];
     NSString *sl = [d stringForKey:@"safeIndexV5.last"];
-    NSString *rl = [d stringForKey:@"riskyIndexV11.last"];
+    NSString *rl = [d stringForKey:@"riskyIndexV12.last"];
     return [NSString stringWithFormat:@"safe=%ld/%lu last=%@  risky=%ld/%lu last=%@",
             (long)s, (unsigned long)self.safeNames.count, sl ?: @"-",
             (long)r, (unsigned long)self.riskyNames.count, rl ?: @"-"];
