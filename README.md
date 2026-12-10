@@ -87,6 +87,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v0.2 run: `48471965265`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.2>
   - Adds `iosurface_spray` and `scaler_full`.
   - SHA-256: `3618f9c1b15358e00177f36cd9f233f550e44336a16be8749ac2ebee372f23bc`
+- v0.3 run: `48472255199`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.3>
+  - Versioned risky queue key (`riskyIndexV2`) so it starts at probe 0.
+  - SHA-256: `b3524a83d1a6061f50d5f2206afe11f061cca82ced473994ed3d9167b8c54cbd`
 
 ## Before you run
 
