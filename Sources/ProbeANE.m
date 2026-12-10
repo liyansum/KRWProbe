@@ -142,25 +142,37 @@ static BOOL ANE_TryEval(id client, id model, NSUInteger elemBytes, NSString *tag
         return NO;
     }
 
-    NSUInteger nIn = 1, nOut = 2;
-    SEL niSel = sel_registerName("numInputs");
-    SEL noSel = sel_registerName("numOutputs");
-    if ([model respondsToSelector:niSel])
-        nIn = ((NSUInteger (*)(id, SEL))objc_msgSend)(model, niSel);
-    if ([model respondsToSelector:noSel])
-        nOut = ((NSUInteger (*)(id, SEL))objc_msgSend)(model, noSel);
-    if (nIn == 0) nIn = 1;
-    if (nOut == 0) nOut = 1;
-    [log log:@"ANE %@: numInputs=%lu numOutputs=%lu", tag, (unsigned long)nIn, (unsigned long)nOut];
+    // numInputs/numOutputs are totals across the model's configurations.
+    // procedure 0 is the default configuration; ask it for its own symbols.
+    SEL pcSel = sel_registerName("proceduresCount");
+    NSUInteger pc = 0;
+    if ([model respondsToSelector:pcSel])
+        pc = ((NSUInteger (*)(id, SEL))objc_msgSend)(model, pcSel);
 
-    // t_0: k=6, w=48, h=48.  output_uv/output_y: k=1, w=192, h=192.
-    size_t inBytes = (size_t)6 * 48 * 48 * elemBytes;
-    size_t outBytes = (size_t)192 * 192 * elemBytes;
+    NSArray *inIndices = nil;
+    NSArray *outIndices = nil;
+    SEL iiSel = sel_registerName("inputSymbolIndicesForProcedureIndex:");
+    SEL oiSel = sel_registerName("outputSymbolIndicesForProcedureIndex:");
+    if ([model respondsToSelector:iiSel])
+        inIndices = ((id (*)(id, SEL, id))objc_msgSend)(model, iiSel, @0);
+    if ([model respondsToSelector:oiSel])
+        outIndices = ((id (*)(id, SEL, id))objc_msgSend)(model, oiSel, @0);
+    if (![inIndices isKindOfClass:[NSArray class]]) inIndices = @[ @0 ];
+    if (![outIndices isKindOfClass:[NSArray class]]) outIndices = @[ @0, @1 ];
+
+    NSUInteger nIn = inIndices.count ?: 1;
+    NSUInteger nOut = outIndices.count ?: 2;
+    [log log:@"ANE %@: procedures=%lu inIdx=%@ outIdx=%@",
+        tag, (unsigned long)pc, inIndices, outIndices];
+
+    // .hwx symbol table, default configuration:
+    //   __0@default__t_0             n-stride 36864
+    //   __0@default_0_output_uv/y    n-stride 73728
+    size_t inBytes = 36864;
+    size_t outBytes = 73728;
 
     NSMutableArray *inWraps = [NSMutableArray array];
-    NSMutableArray *inIdx = [NSMutableArray array];
     NSMutableArray *outWraps = [NSMutableArray array];
-    NSMutableArray *outIdx = [NSMutableArray array];
     NSMutableArray<NSValue *> *surfaces = [NSMutableArray array];
 
     for (NSUInteger i = 0; i < nIn; i++) {
@@ -177,7 +189,6 @@ static BOOL ANE_TryEval(id client, id model, NSUInteger elemBytes, NSString *tag
             goto fail;
         }
         [inWraps addObject:w];
-        [inIdx addObject:@(i)];
     }
 
     for (NSUInteger i = 0; i < nOut; i++) {
@@ -194,7 +205,6 @@ static BOOL ANE_TryEval(id client, id model, NSUInteger elemBytes, NSString *tag
             goto fail;
         }
         [outWraps addObject:w];
-        [outIdx addObject:@(i)];
     }
 
     {
@@ -202,7 +212,7 @@ static BOOL ANE_TryEval(id client, id model, NSUInteger elemBytes, NSString *tag
             "requestWithInputs:inputIndices:outputs:outputIndices:weightsBuffer:perfStats:procedureIndex:");
         id req = ((id (*)(id, SEL, id, id, id, id, id, id, id))objc_msgSend)(
             reqClass, reqSel,
-            inWraps, inIdx, outWraps, outIdx, nil, nil, @0);
+            inWraps, inIndices, outWraps, outIndices, nil, nil, @0);
         if (!req) {
             [log log:@"ANE %@: _ANERequest creation failed", tag];
             goto fail;
@@ -215,8 +225,8 @@ static BOOL ANE_TryEval(id client, id model, NSUInteger elemBytes, NSString *tag
             goto fail;
         }
         const char *enc = method_getTypeEncoding(m);
-        [log log:@"ANE %@: evaluate encoding=%s elem=%lu in=%zu out=%zu",
-            tag, enc ?: "?", (unsigned long)elemBytes, inBytes, outBytes];
+        [log log:@"ANE %@: evaluate encoding=%s in=%zu out=%zu",
+            tag, enc ?: "?", inBytes, outBytes];
 
         NSError *err = nil;
         BOOL ok = NO;
@@ -250,9 +260,7 @@ static BOOL ANE_EvalBase(NSString *base, NSString *tag) {
         [[ProbeLog shared] log:@"ANE %@: IOSurface unavailable", tag];
         return NO;
     }
-    if (ANE_TryEval(client, model, 2, tag)) return YES;
-    [[ProbeLog shared] log:@"ANE %@: fp16 evaluate failed, retry fp32", tag];
-    return ANE_TryEval(client, model, 4, tag);
+    return ANE_TryEval(client, model, 2, tag);
 }
 
 static BOOL ANE_EvalGate(NSString *base, NSString *tag) {
