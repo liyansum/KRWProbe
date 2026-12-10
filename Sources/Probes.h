@@ -20,5 +20,7 @@ void ProbeSpec_Revoke(void);
 void ProbeScaler_Safe(void);
 void ProbeScaler_Tile(void);
 void ProbeScaler_Full(void);
+void ProbeScaler_Repro(void);
+void ProbeScaler_Crop(void);
 
 NS_ASSUME_NONNULL_END

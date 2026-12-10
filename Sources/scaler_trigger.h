@@ -9,6 +9,10 @@ extern "C" {
 // full == 1: run the full crop/tile offset matrix
 int run_scaler_probe(int full);
 
+// Targeted single case; returns IOReturn or -1 on setup failure.
+int run_scaler_case(uint32_t alloc, uint64_t off, uint32_t bpr, uint32_t rows, int extra);
+int run_scaler_crop_case(int64_t off, int layout);
+
 #ifdef __cplusplus
 }
 #endif

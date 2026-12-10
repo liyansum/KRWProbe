@@ -585,3 +585,111 @@ int run_scaler_probe(int full) {
     fprintf(stderr, "[*] done\n");
     return 0;
 }
+
+// Targeted single-case probe: reproduce the full-matrix crash without running
+// the whole 2-minute matrix. Returns the IOReturn, or -1 if setup failed.
+int run_scaler_case(uint32_t alloc, uint64_t off, uint32_t bpr, uint32_t rows, int extra) {
+    if (!load_iosurface() || !load_accelerator()) return -1;
+
+    IOSurfaceAcceleratorRef acc = NULL;
+    IOReturn kr = gCreate(kCFAllocatorDefault, NULL, &acc);
+    if (kr != kIOReturnSuccess || !acc) {
+        log_both("repro: accelerator create fail kr=0x%x acc=%p", kr, acc);
+        return -1;
+    }
+
+    IOSurfaceRef src = make_surface(64, 64, 'BGRA', 64 * 64 * 4, nil, nil);
+    if (!src) {
+        log_both("repro: src surface fail");
+        CFRelease(acc);
+        return -1;
+    }
+
+    NSArray *extras = @[
+        @{ @"IOSurfaceAddressFormat": @"kIOSurfaceAddressFormatTiled" },
+        @{ @"IOSurfaceAddressFormat": @1 },
+        @{ @"kIOSurfaceAddressFormatTiled": @YES },
+        @{ @"IOSurfaceCompressionType": @"kIOSurfaceCompressionTypeAGX" },
+        @{ @"IOSurfaceAddressFormat": @"kIOSurfaceAddressFormatTiled",
+           @"IOSurfaceCompressionType": @"kIOSurfaceCompressionTypeAGX" },
+        @{ @"IOSurfaceAddressFormat": @"kIOSurfaceAddressFormatInterchangeTiled",
+           @"IOSurfaceCompressionType": @"kIOSurfaceCompressionTypeInterchange" },
+    ];
+    if (extra < 0 || extra >= (int)extras.count) extra = 0;
+
+    uint64_t extent = (uint64_t)bpr * rows;
+    NSDictionary *plane = plane_dict(64, rows, bpr, off, extent);
+    IOSurfaceRef dst = make_surface(64, rows, 'BGRA', alloc, extras[extra], @[ plane ]);
+    if (!dst) {
+        log_both("repro: dst surface fail off=0x%llx alloc=0x%x bpr=0x%x rows=%u extra=%d",
+                 (unsigned long long)off, alloc, bpr, rows, extra);
+        CFRelease(src);
+        CFRelease(acc);
+        return -1;
+    }
+
+    CropU32_8 crop = { 0, 0, 64, rows, 0, 0, 32, 16 };
+    uint32_t cmd = 0;
+    mark_case("repro", "compressed-plane", (int64_t)off, alloc, bpr, rows);
+    kr = call_transform(acc, src, dst, &crop, &cmd);
+    log_case("repro", "compressed-plane", (int64_t)off, alloc, bpr, rows, kr, cmd);
+
+    CFRelease(dst);
+    CFRelease(src);
+    CFRelease(acc);
+    return (int)kr;
+}
+
+// Targeted crop/region case. The full-matrix panic (DVA 0x10000004000) is in
+// this family, not necessarily in the compressed-tile family.
+int run_scaler_crop_case(int64_t off, int layout) {
+    if (!load_iosurface() || !load_accelerator()) return -1;
+
+    IOSurfaceAcceleratorRef acc = NULL;
+    IOReturn kr = gCreate(kCFAllocatorDefault, NULL, &acc);
+    if (kr != kIOReturnSuccess || !acc) {
+        log_both("crop_repro: accelerator create fail kr=0x%x", kr);
+        return -1;
+    }
+
+    IOSurfaceRef src = make_surface(64, 64, 'BGRA', 64 * 64 * 4, nil, nil);
+    IOSurfaceRef dst = make_surface(32, 32, 'BGRA', 32 * 32 * 4, nil, nil);
+    if (!src || !dst) {
+        log_both("crop_repro: surface fail src=%p dst=%p", src, dst);
+        if (src) CFRelease(src);
+        if (dst) CFRelease(dst);
+        CFRelease(acc);
+        return -1;
+    }
+
+    uint32_t cmd = 0;
+    const char *name = "u32_8 sy";
+    if (layout == 0) {
+        CropU32_8 crop = { 0, (uint32_t)off, 32, 32, 0, 0, 16, 16 };
+        mark_case("crop_repro", name, off, 0, 0, 0);
+        kr = call_transform(acc, src, dst, &crop, &cmd);
+    } else if (layout == 1) {
+        name = "u32_8 dy";
+        CropU32_8 crop = { 0, 0, 32, 32, 0, (uint32_t)off, 16, 16 };
+        mark_case("crop_repro", name, off, 0, 0, 0);
+        kr = call_transform(acc, src, dst, &crop, &cmd);
+    } else if (layout == 2) {
+        name = "CGRect2 src.y";
+        CropCGRect2 crop;
+        crop.src = CGRectMake(0, (CGFloat)off, 32, 32);
+        crop.dst = CGRectMake(0, 0, 16, 16);
+        mark_case("crop_repro", name, off, 0, 0, 0);
+        kr = call_transform(acc, src, dst, &crop, &cmd);
+    } else {
+        name = "u32_4[2] y";
+        CropU32_4 crop[2] = { { 0, (uint32_t)off, 32, 32 }, { 0, 0, 16, 16 } };
+        mark_case("crop_repro", name, off, 0, 0, 0);
+        kr = call_transform(acc, src, dst, crop, &cmd);
+    }
+
+    log_case("crop_repro", name, off, 0, 0, 0, kr, cmd);
+    CFRelease(dst);
+    CFRelease(src);
+    CFRelease(acc);
+    return (int)kr;
+}
