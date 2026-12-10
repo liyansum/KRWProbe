@@ -258,15 +258,18 @@ static void MxEncodeLong(VTCompressionSessionRef s, int w, int h, NSString *labe
     CVPixelBufferRelease(pb);
 }
 
-static void PSFocused(NSString *tag, int count, int idval, int w, int h, BOOL doEncode) {
+// Fast path: one UPS count, one encode, wait at most 125s for the AVE
+// callback (11/12 IDs return -17691 at exactly 120s). No dummy session, no
+// CompleteFrames, no invalidate: those are the expensive parts and are only
+// needed by the dedicated teardown probe below.
+static void PSFast(NSString *tag, int count, int idval, int w, int h) {
     NSMutableArray *ids = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
     for (int i = 0; i < count; i++) [ids addObject:@(idval < 0 ? i : idval)];
 
     NSString *encName = [tag stringByAppendingString:@"_ENC"];
     MxWriteCase(encName);
-    [[ProbeLog shared] log:@"VT ps2 === %@ count=%d ids=%@ %dx%d encode=%d",
-        tag, count, idval < 0 ? @"0..N-1" : [NSString stringWithFormat:@"all %d", idval],
-        w, h, doEncode];
+    [[ProbeLog shared] log:@"VT ps2 === %@ count=%d ids=%@ %dx%d",
+        tag, count, idval < 0 ? @"0..N-1" : [NSString stringWithFormat:@"all %d", idval], w, h];
 
     VTCompressionSessionRef s = MxCreate(0, w, h);
     if (s) {
@@ -275,36 +278,86 @@ static void PSFocused(NSString *tag, int count, int idval, int w, int h, BOOL do
         [[ProbeLog shared] log:@"VT ps2 [%@] set UPS=%d", tag, (int)st];
         OSStatus prep = VTCompressionSessionPrepareToEncodeFrames(s);
         [[ProbeLog shared] log:@"VT ps2 [%@] prepare=%d", tag, (int)prep];
-        if (doEncode && prep == noErr) {
-            MxEncodeLong(s, w, h, encName, 150);
+        if (prep == noErr) {
+            MxEncodeLong(s, w, h, encName, 125);
         }
-        // Deliberately leak this session: invalidating a hung AVE session can
-        // block for minutes and would hide the delayed DART fault.
+        // Leak the session; invalidating a malfunctioning AVE session blocks
+        // for minutes and is handled by vt_ps11_teardown instead.
+    }
+    [[ProbeLog shared] log:@"VT ps2 === %@ done", tag];
+}
+
+static void PSPrep(NSString *tag, int count, int idval, int w, int h) {
+    NSMutableArray *ids = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+    for (int i = 0; i < count; i++) [ids addObject:@(idval < 0 ? i : idval)];
+
+    MxWriteCase([tag stringByAppendingString:@"_PREP"]);
+    [[ProbeLog shared] log:@"VT ps2 === %@ prepare-only count=%d %dx%d", tag, count, w, h];
+    VTCompressionSessionRef s = MxCreate(0, w, h);
+    if (s) {
+        OSStatus st = VTSessionSetProperty((VTSessionRef)s,
+            CFSTR("UserParameterSetsIds"), (__bridge CFTypeRef)ids);
+        [[ProbeLog shared] log:@"VT ps2 [%@] set UPS=%d", tag, (int)st];
+        OSStatus prep = VTCompressionSessionPrepareToEncodeFrames(s);
+        [[ProbeLog shared] log:@"VT ps2 [%@] prepare=%d", tag, (int)prep];
+        // leak
+    }
+    [[ProbeLog shared] log:@"VT ps2 === %@ done", tag];
+}
+
+// Exact v1.5 sequence: UPS11 encode -> 120s malfunction callback ->
+// CompleteFrames (long block) -> invalidate/release -> new H264 session.
+// The H264 session is deliberately a fresh AVE client, matching the H264_11
+// case that was running when the dart-ave PTE-invalid panic fired.
+static void PSTeardown(NSString *tag, int count, int idval, int w, int h) {
+    NSMutableArray *ids = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+    for (int i = 0; i < count; i++) [ids addObject:@(idval < 0 ? i : idval)];
+
+    MxWriteCase([tag stringByAppendingString:@"_ENC"]);
+    [[ProbeLog shared] log:@"VT ps2 === %@ teardown count=%d %dx%d", tag, count, w, h];
+
+    VTCompressionSessionRef s = MxCreate(0, w, h);
+    if (!s) return;
+
+    OSStatus st = VTSessionSetProperty((VTSessionRef)s,
+        CFSTR("UserParameterSetsIds"), (__bridge CFTypeRef)ids);
+    [[ProbeLog shared] log:@"VT ps2 [%@] set UPS=%d", tag, (int)st];
+    OSStatus prep = VTCompressionSessionPrepareToEncodeFrames(s);
+    [[ProbeLog shared] log:@"VT ps2 [%@] prepare=%d", tag, (int)prep];
+    if (prep == noErr) {
+        MxEncodeLong(s, w, h, [tag stringByAppendingString:@"_ENC"], 125);
     }
 
-    NSString *dummyName = [tag stringByAppendingString:@"_DUMMY"];
-    MxWriteCase(dummyName);
-    VTCompressionSessionRef d = MxCreate(0, 64, 64);
+    MxWriteCase([tag stringByAppendingString:@"_CF"]);
+    [[ProbeLog shared] log:@"VT ps2 [%@] CompleteFrames begin", tag];
+    VTCompressionSessionCompleteFrames(s, kCMTimeInvalid);
+    [[ProbeLog shared] log:@"VT ps2 [%@] CompleteFrames done", tag];
+
+    MxWriteCase([tag stringByAppendingString:@"_RELEASE"]);
+    VTCompressionSessionInvalidate(s);
+    CFRelease(s);
+    [[ProbeLog shared] log:@"VT ps2 [%@] released", tag];
+
+    MxWriteCase([tag stringByAppendingString:@"_DUMMY"]);
+    VTCompressionSessionRef d = MxCreate(1, 64, 64);  // H264, like the v1.5 H264_11 case
     if (d) {
         OSStatus dp = VTCompressionSessionPrepareToEncodeFrames(d);
         [[ProbeLog shared] log:@"VT ps2 [%@] dummy prepare=%d", tag, (int)dp];
         if (dp == noErr) {
-            MxEncodeLong(d, 64, 64, dummyName, 8);
+            MxEncodeLong(d, 64, 64, [tag stringByAppendingString:@"_DUMMY"], 40);
         }
-        VTCompressionSessionInvalidate(d);
-        CFRelease(d);
+        // leak the dummy; don't block in invalidate
     }
-
-    sleep(30);
     [[ProbeLog shared] log:@"VT ps2 === %@ done", tag];
 }
 
-void ProbeVT_PS10(void)      { PSFocused(@"UPS10", 10, -1, 64, 64, YES); }
-void ProbeVT_PS11(void)      { PSFocused(@"UPS11", 11, -1, 64, 64, YES); }
-void ProbeVT_PS11_63(void)   { PSFocused(@"UPS11_63", 11, 63, 64, 64, YES); }
-void ProbeVT_PS12(void)      { PSFocused(@"UPS12", 12, -1, 64, 64, YES); }
-void ProbeVT_PS11_HD(void)   { PSFocused(@"UPS11_HD", 11, -1, 1920, 1080, YES); }
-void ProbeVT_PS11_Prep(void) { PSFocused(@"UPS11_PREP", 11, -1, 64, 64, NO); }
+void ProbeVT_PS10(void)      { PSFast(@"UPS10", 10, -1, 64, 64); }
+void ProbeVT_PS11(void)      { PSFast(@"UPS11", 11, -1, 64, 64); }
+void ProbeVT_PS11_63(void)   { PSFast(@"UPS11_63", 11, 63, 64, 64); }
+void ProbeVT_PS12(void)      { PSFast(@"UPS12", 12, -1, 64, 64); }
+void ProbeVT_PS11_HD(void)   { PSFast(@"UPS11_HD", 11, -1, 1920, 1080); }
+void ProbeVT_PS11_Prep(void) { PSPrep(@"UPS11_PREP", 11, -1, 64, 64); }
+void ProbeVT_PS11_Teardown(void) { PSTeardown(@"UPS11_TD", 11, -1, 64, 64); }
 
 // ---------------------------------------------------------------------------
 // ProbeVT_LayerCfg: temporal layers, slices, base layer rate, temporal-level

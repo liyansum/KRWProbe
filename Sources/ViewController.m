@@ -39,6 +39,7 @@
         [self button:@"Run safe diagnostics" action:@selector(runSafe)],
         [self button:@"Run risky queue (may panic)" action:@selector(runRisky)],
         [self button:@"Resume risky queue" action:@selector(runRisky)],
+        [self button:@"Skip next risky probe" action:@selector(skipRisky)],
         [self button:@"Reset queue state" action:@selector(resetState)],
         [self button:@"Share probe.log" action:@selector(shareLog)],
         [self button:@"Share all logs (zip)" action:@selector(shareAllLogs)],
@@ -116,6 +117,19 @@
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Run" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         [[ProbeRunner shared] runRiskyQueue];
+        [self refresh];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)skipRisky {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Skip next risky probe?"
+        message:@"Use this after a reboot when a probe keeps repeating or hangs. It only advances the saved index; "
+                 "it does not stop a probe that is already running. Force-quit first if the queue is active."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Skip" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [[ProbeRunner shared] skipRisky];
         [self refresh];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
