@@ -142,72 +142,104 @@ static BOOL ANE_TryEval(id client, id model, NSUInteger elemBytes, NSString *tag
         return NO;
     }
 
+    NSUInteger nIn = 1, nOut = 2;
+    SEL niSel = sel_registerName("numInputs");
+    SEL noSel = sel_registerName("numOutputs");
+    if ([model respondsToSelector:niSel])
+        nIn = ((NSUInteger (*)(id, SEL))objc_msgSend)(model, niSel);
+    if ([model respondsToSelector:noSel])
+        nOut = ((NSUInteger (*)(id, SEL))objc_msgSend)(model, noSel);
+    if (nIn == 0) nIn = 1;
+    if (nOut == 0) nOut = 1;
+    [log log:@"ANE %@: numInputs=%lu numOutputs=%lu", tag, (unsigned long)nIn, (unsigned long)nOut];
+
+    // t_0: k=6, w=48, h=48.  output_uv/output_y: k=1, w=192, h=192.
     size_t inBytes = (size_t)6 * 48 * 48 * elemBytes;
     size_t outBytes = (size_t)192 * 192 * elemBytes;
-    IOSurfaceRef inSurface = ANE_MakeSurface(inBytes);
-    IOSurfaceRef outSurface = ANE_MakeSurface(outBytes);
-    if (!inSurface || !outSurface) {
-        [log log:@"ANE %@: IOSurfaceCreate failed in=%zu out=%zu", tag, inBytes, outBytes];
-        if (inSurface) CFRelease((CFTypeRef)inSurface);
-        if (outSurface) CFRelease((CFTypeRef)outSurface);
-        return NO;
+
+    NSMutableArray *inWraps = [NSMutableArray array];
+    NSMutableArray *inIdx = [NSMutableArray array];
+    NSMutableArray *outWraps = [NSMutableArray array];
+    NSMutableArray *outIdx = [NSMutableArray array];
+    NSMutableArray<NSValue *> *surfaces = [NSMutableArray array];
+
+    for (NSUInteger i = 0; i < nIn; i++) {
+        IOSurfaceRef s = ANE_MakeSurface(inBytes);
+        if (!s) {
+            [log log:@"ANE %@: input IOSurfaceCreate failed", tag];
+            goto fail;
+        }
+        [surfaces addObject:[NSValue valueWithPointer:s]];
+        id w = ((id (*)(id, SEL, void *))objc_msgSend)(
+            ioClass, sel_registerName("objectWithIOSurface:"), s);
+        if (!w) {
+            [log log:@"ANE %@: input _ANEIOSurfaceObject wrap failed", tag];
+            goto fail;
+        }
+        [inWraps addObject:w];
+        [inIdx addObject:@(i)];
     }
 
-    id wIn = ((id (*)(id, SEL, void *))objc_msgSend)(
-        ioClass, sel_registerName("objectWithIOSurface:"), inSurface);
-    id wOut = ((id (*)(id, SEL, void *))objc_msgSend)(
-        ioClass, sel_registerName("objectWithIOSurface:"), outSurface);
-    if (!wIn || !wOut) {
-        [log log:@"ANE %@: _ANEIOSurfaceObject wrap failed", tag];
-        CFRelease((CFTypeRef)inSurface);
-        CFRelease((CFTypeRef)outSurface);
-        return NO;
+    for (NSUInteger i = 0; i < nOut; i++) {
+        IOSurfaceRef s = ANE_MakeSurface(outBytes);
+        if (!s) {
+            [log log:@"ANE %@: output IOSurfaceCreate failed", tag];
+            goto fail;
+        }
+        [surfaces addObject:[NSValue valueWithPointer:s]];
+        id w = ((id (*)(id, SEL, void *))objc_msgSend)(
+            ioClass, sel_registerName("objectWithIOSurface:"), s);
+        if (!w) {
+            [log log:@"ANE %@: output _ANEIOSurfaceObject wrap failed", tag];
+            goto fail;
+        }
+        [outWraps addObject:w];
+        [outIdx addObject:@(i)];
     }
 
-    SEL reqSel = sel_registerName(
-        "requestWithInputs:inputIndices:outputs:outputIndices:weightsBuffer:perfStats:procedureIndex:");
-    id req = ((id (*)(id, SEL, id, id, id, id, id, id, id))objc_msgSend)(
-        reqClass, reqSel,
-        @[wIn], @[@0], @[wOut], @[@0], nil, nil, @0);
-    if (!req) {
-        [log log:@"ANE %@: _ANERequest creation failed", tag];
-        CFRelease((CFTypeRef)inSurface);
-        CFRelease((CFTypeRef)outSurface);
-        return NO;
+    {
+        SEL reqSel = sel_registerName(
+            "requestWithInputs:inputIndices:outputs:outputIndices:weightsBuffer:perfStats:procedureIndex:");
+        id req = ((id (*)(id, SEL, id, id, id, id, id, id, id))objc_msgSend)(
+            reqClass, reqSel,
+            inWraps, inIdx, outWraps, outIdx, nil, nil, @0);
+        if (!req) {
+            [log log:@"ANE %@: _ANERequest creation failed", tag];
+            goto fail;
+        }
+
+        SEL evalSel = sel_registerName("evaluateWithModel:options:request:qos:error:");
+        Method m = class_getInstanceMethod([client class], evalSel);
+        if (!m) {
+            [log log:@"ANE %@: _ANEClient lacks evaluateWithModel", tag];
+            goto fail;
+        }
+        const char *enc = method_getTypeEncoding(m);
+        [log log:@"ANE %@: evaluate encoding=%s elem=%lu in=%zu out=%zu",
+            tag, enc ?: "?", (unsigned long)elemBytes, inBytes, outBytes];
+
+        NSError *err = nil;
+        BOOL ok = NO;
+        if (enc && enc[0] == 'B') {
+            ok = ((BOOL (*)(id, SEL, id, id, id, unsigned int, NSError **))objc_msgSend)(
+                client, evalSel, model, @{}, req, 0x19, &err);
+        } else if (enc && enc[0] == 'v') {
+            ((void (*)(id, SEL, id, id, id, unsigned int, NSError **))objc_msgSend)(
+                client, evalSel, model, @{}, req, 0x19, &err);
+            ok = (err == nil);
+        } else {
+            [log log:@"ANE %@: unsupported evaluate return encoding", tag];
+            goto fail;
+        }
+
+        [log log:@"ANE %@: evaluate ok=%d err=%@", tag, ok, err.localizedDescription ?: @"nil"];
+        for (NSValue *v in surfaces) CFRelease((CFTypeRef)[v pointerValue]);
+        return ok;
     }
 
-    SEL evalSel = sel_registerName("evaluateWithModel:options:request:qos:error:");
-    Method m = class_getInstanceMethod([client class], evalSel);
-    if (!m) {
-        [log log:@"ANE %@: _ANEClient lacks evaluateWithModel", tag];
-        CFRelease((CFTypeRef)inSurface);
-        CFRelease((CFTypeRef)outSurface);
-        return NO;
-    }
-    const char *enc = method_getTypeEncoding(m);
-    [log log:@"ANE %@: evaluate encoding=%s elem=%lu in=%zu out=%zu",
-        tag, enc ?: "?", (unsigned long)elemBytes, inBytes, outBytes];
-
-    NSError *err = nil;
-    BOOL ok = NO;
-    if (enc && enc[0] == 'B') {
-        ok = ((BOOL (*)(id, SEL, id, id, id, unsigned int, NSError **))objc_msgSend)(
-            client, evalSel, model, @{}, req, 0x19, &err);
-    } else if (enc && enc[0] == 'v') {
-        ((void (*)(id, SEL, id, id, id, unsigned int, NSError **))objc_msgSend)(
-            client, evalSel, model, @{}, req, 0x19, &err);
-        ok = (err == nil);
-    } else {
-        [log log:@"ANE %@: unsupported evaluate return encoding", tag];
-        CFRelease((CFTypeRef)inSurface);
-        CFRelease((CFTypeRef)outSurface);
-        return NO;
-    }
-
-    [log log:@"ANE %@: evaluate ok=%d err=%@", tag, ok, err.localizedDescription ?: @"nil"];
-    CFRelease((CFTypeRef)inSurface);
-    CFRelease((CFTypeRef)outSurface);
-    return ok;
+fail:
+    for (NSValue *v in surfaces) CFRelease((CFTypeRef)[v pointerValue]);
+    return NO;
 }
 
 static BOOL ANE_EvalBase(NSString *base, NSString *tag) {
