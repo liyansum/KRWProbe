@@ -1,6 +1,8 @@
 #ifndef SCALER_TRIGGER_H
 #define SCALER_TRIGGER_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
