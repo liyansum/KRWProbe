@@ -148,6 +148,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v1.8 run: `48496045474`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.8>
   - Deferred-panic probe set: `vt_ps11_hd_exit` (1080p UPS11 → 125s → exit(0)), `vt_ps11_64_exit` (64x64), `vt_ps11_hd_keep` / `vt_ps11_64_keep` (300s keepalive). One UPS session per launch, no layercfg/mctf/aux contamination. Targets the second `dart-ave` panic (DVA `0x100035d7b80`) after the v1.7 run.
   - SHA-256: `6a5801662f1d4cf85ce46265e83a7f6941807b461612011dc8123e7dd8dc4d0c`
+- v1.9 run: `48498616969`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.9>
+  - DVA shaping sweep: `vt_ps11_64_exit`, `vt_ps11_720_exit`, `vt_ps11_1080_12_exit`, `vt_ps11_1080_21_exit`, `vt_ps11_1080_ntl8_exit`, `vt_ps11_1080_odd_exit`. Maps resolution/count/extra-property changes to the deferred `dart-ave` DVA.
+  - SHA-256: `f9da35ce143344669940885f464e936219fea55bdf759183b04b9b0a20b7917e`
 
 ## Before you run
 
