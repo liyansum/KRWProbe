@@ -3,6 +3,8 @@
 #import <CoreVideo/CoreVideo.h>
 #import <CoreMedia/CoreMedia.h>
 #import <dispatch/dispatch.h>
+#include <stdlib.h>
+#include <unistd.h>
 #import "ProbeLog.h"
 #import "Probes.h"
 
@@ -358,6 +360,43 @@ void ProbeVT_PS12(void)      { PSFast(@"UPS12", 12, -1, 64, 64); }
 void ProbeVT_PS11_HD(void)   { PSFast(@"UPS11_HD", 11, -1, 1920, 1080); }
 void ProbeVT_PS11_Prep(void) { PSPrep(@"UPS11_PREP", 11, -1, 64, 64); }
 void ProbeVT_PS11_Teardown(void) { PSTeardown(@"UPS11_TD", 11, -1, 64, 64); }
+
+// Exit/keepalive: leak the malfunctioning UPS session, then either keep the
+// process alive (fault while session is alive) or exit(0) (kernel closes the
+// AVE user client, the deferred teardown path seen after the v1.7 run).
+static void PSExit(NSString *tag, int count, int idval, int w, int h, int keepSec) {
+    NSMutableArray *ids = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+    for (int i = 0; i < count; i++) [ids addObject:@(idval < 0 ? i : idval)];
+
+    MxWriteCase([tag stringByAppendingString:@"_ENC"]);
+    [[ProbeLog shared] log:@"VT ps2 === %@ exit-probe count=%d %dx%d", tag, count, w, h];
+
+    VTCompressionSessionRef s = MxCreate(0, w, h);
+    if (s) {
+        OSStatus st = VTSessionSetProperty((VTSessionRef)s,
+            CFSTR("UserParameterSetsIds"), (__bridge CFTypeRef)ids);
+        [[ProbeLog shared] log:@"VT ps2 [%@] set UPS=%d", tag, (int)st];
+        OSStatus prep = VTCompressionSessionPrepareToEncodeFrames(s);
+        [[ProbeLog shared] log:@"VT ps2 [%@] prepare=%d", tag, (int)prep];
+        if (prep == noErr) {
+            MxEncodeLong(s, w, h, [tag stringByAppendingString:@"_ENC"], 125);
+        }
+        // leak
+    }
+
+    MxWriteCase([tag stringByAppendingString:@"_KEEP"]);
+    [[ProbeLog shared] log:@"VT ps2 [%@] keepalive %ds (session leaked)", tag, keepSec];
+    sleep(keepSec);
+
+    MxWriteCase([tag stringByAppendingString:@"_EXIT"]);
+    [[ProbeLog shared] log:@"VT ps2 [%@] exit(0)", tag];
+    exit(0);
+}
+
+void ProbeVT_PS11_HD_Exit(void) { PSExit(@"UPS11_HD_EXIT", 11, -1, 1920, 1080, 5); }
+void ProbeVT_PS11_64_Exit(void) { PSExit(@"UPS11_64_EXIT", 11, -1, 64, 64, 5); }
+void ProbeVT_PS11_HD_Keep(void) { PSExit(@"UPS11_HD_KEEP", 11, -1, 1920, 1080, 300); }
+void ProbeVT_PS11_64_Keep(void) { PSExit(@"UPS11_64_KEEP", 11, -1, 64, 64, 300); }
 
 // ---------------------------------------------------------------------------
 // ProbeVT_LayerCfg: temporal layers, slices, base layer rate, temporal-level
