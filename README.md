@@ -27,8 +27,27 @@ Risky queue (may panic):
 | `ave_params` | AVE2 selector 4/5 with out-of-range view/layer/dimension fields (27.2 fixes) |
 | `igmp_uaf` | `IP_ADD_MEMBERSHIP` / `IP_DROP_MEMBERSHIP` cycles (CVE-2026-65350 class) |
 | `iosurface_uaf` | async selector 17 + lock/unlock threads + close-before-release (CVE-2026-112477) |
+| `iosurface_spray` | multi-client register/close + client/surface spray (UAF reclaim test) |
+| `scaler_full` | full crop/tile matrix (the path that panicked locally) |
 | `scaler_tile` | compressed/tile plane offset cases fixed in 27.3 |
 | `spec_revoke` | pty `revoke()` + ioctl race (27.2 spec_vnops gate) |
+
+## First device run (2026-12-10, iPhone15,2 / 27.0.1)
+
+- `env`: `AGXAcceleratorG15P_B0`, `AppleAVE2Driver`, `IOSurfaceRoot`,
+  `AppleM2ScalerCSCDriver` all present.
+- `ave_open`: type 0 `0xE00002BD` (kIOReturnNoMemory), types 1–4
+  `0xE00002E2` (kIOReturnNotPermitted) → **direct AVE2 open from sandbox is
+  dead**; AVE firmware work would need a VideoToolbox indirect path.
+- `iosurface_uaf`: 200 rounds, register `kr=0`, **no panic** (expected on A16
+  without MTE); needs reclaim instrumentation → added `iosurface_spray`.
+- `igmp_uaf`: add/drop return 0, no panic; **no IGMPv2 query was sent**, so the
+  v1/v2 gadget path was not exercised.
+- `scaler_safe`: returned -1 (transform call shape still wrong);
+  `scaler_tile` returned 0 without panic → added `scaler_full` (the path that
+  panicked in the earlier local run).
+- `spec_open` / `spec_revoke`: `errno=1` (EPERM) → pty is blocked in the
+  sandbox; spec_vnops route is not app-reachable.
 
 ## Queue / panic recovery
 

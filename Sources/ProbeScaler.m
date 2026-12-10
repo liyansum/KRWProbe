@@ -14,3 +14,9 @@ void ProbeScaler_Tile(void) {
     int r = run_scaler_probe(3);
     [[ProbeLog shared] log:@"scaler: tile targeted returned %d", r];
 }
+
+void ProbeScaler_Full(void) {
+    [[ProbeLog shared] log:@"scaler: full matrix start (high panic risk)"];
+    int r = run_scaler_probe(2);
+    [[ProbeLog shared] log:@"scaler: full matrix returned %d", r];
+}

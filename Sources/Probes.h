@@ -9,6 +9,7 @@ void ProbeAVE_Params(void);
 
 void ProbeIOSurface_Smoke(void);
 void ProbeIOSurface_UAF(void);
+void ProbeIOSurface_Spray(void);
 
 void ProbeIGMP_Open(void);
 void ProbeIGMP_UAF(void);
@@ -18,5 +19,6 @@ void ProbeSpec_Revoke(void);
 
 void ProbeScaler_Safe(void);
 void ProbeScaler_Tile(void);
+void ProbeScaler_Full(void);
 
 NS_ASSUME_NONNULL_END

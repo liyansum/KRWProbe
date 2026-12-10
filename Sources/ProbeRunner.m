@@ -20,7 +20,7 @@
 }
 
 - (NSArray<NSString *> *)riskyNames {
-    return @[ @"ave_params", @"igmp_uaf", @"iosurface_uaf", @"scaler_tile", @"spec_revoke" ];
+    return @[ @"igmp_uaf", @"iosurface_uaf", @"iosurface_spray", @"scaler_full", @"scaler_tile", @"ave_params", @"spec_revoke" ];
 }
 
 - (void)runSafeQueue {
@@ -81,12 +81,14 @@
     if ([name isEqualToString:@"ave_params"])          { ProbeAVE_Params(); return; }
     if ([name isEqualToString:@"iosurface_smoke"])     { ProbeIOSurface_Smoke(); return; }
     if ([name isEqualToString:@"iosurface_uaf"])       { ProbeIOSurface_UAF(); return; }
+    if ([name isEqualToString:@"iosurface_spray"])     { ProbeIOSurface_Spray(); return; }
     if ([name isEqualToString:@"igmp_open"])           { ProbeIGMP_Open(); return; }
     if ([name isEqualToString:@"igmp_uaf"])            { ProbeIGMP_UAF(); return; }
     if ([name isEqualToString:@"spec_open"])           { ProbeSpec_Open(); return; }
     if ([name isEqualToString:@"spec_revoke"])         { ProbeSpec_Revoke(); return; }
     if ([name isEqualToString:@"scaler_safe"])         { ProbeScaler_Safe(); return; }
     if ([name isEqualToString:@"scaler_tile"])         { ProbeScaler_Tile(); return; }
+    if ([name isEqualToString:@"scaler_full"])         { ProbeScaler_Full(); return; }
     [[ProbeLog shared] log:@"unknown probe %@", name];
 }
 
