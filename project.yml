@@ -30,6 +30,10 @@ targets:
           - "-framework UIKit"
           - "-framework IOKit"
           - "-framework CoreFoundation"
+          - "-framework Metal"
+          - "-framework VideoToolbox"
+          - "-framework CoreVideo"
+          - "-framework CoreMedia"
 schemes:
   KRWProbe:
     build:

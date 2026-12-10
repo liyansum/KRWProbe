@@ -4,6 +4,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 void ProbeEnv(void);
 
+void ProbeMetal_Env(void);
+void ProbeF1OOB(void);
+void ProbeIOGPU_Race(void);
+void ProbeVT_Encode(void);
+void ProbeInfoLeak(void);
+
 void ProbeAVE_Open(void);
 void ProbeAVE_Params(void);
 
