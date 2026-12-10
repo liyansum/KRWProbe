@@ -52,3 +52,9 @@ void ProbeScaler_OOB(void) {
     int r = run_scaler_tile_oob();
     [[ProbeLog shared] log:@"scaler oob: sweep returned %d", r];
 }
+
+void ProbeScaler_Compressed(void) {
+    [[ProbeLog shared] log:@"scaler compressed: real compressed-tile region keys"];
+    int r = run_scaler_compressed_oob();
+    [[ProbeLog shared] log:@"scaler compressed: sweep returned %d", r];
+}

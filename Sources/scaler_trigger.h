@@ -16,6 +16,7 @@ int run_scaler_case(uint32_t alloc, uint64_t off, uint32_t bpr, uint32_t rows, i
 int run_scaler_crop_case(int64_t off, int layout);
 int run_scaler_crop_sweep(const int64_t *offsets, int count);
 int run_scaler_tile_oob(void);
+int run_scaler_compressed_oob(void);
 
 #ifdef __cplusplus
 }
