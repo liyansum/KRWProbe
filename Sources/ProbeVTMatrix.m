@@ -364,15 +364,22 @@ void ProbeVT_PS11_Teardown(void) { PSTeardown(@"UPS11_TD", 11, -1, 64, 64); }
 // Exit/keepalive: leak the malfunctioning UPS session, then either keep the
 // process alive (fault while session is alive) or exit(0) (kernel closes the
 // AVE user client, the deferred teardown path seen after the v1.7 run).
-static void PSExit(NSString *tag, int count, int idval, int w, int h, int keepSec) {
+static void PSExitProps(NSString *tag, int count, int idval, int w, int h, int keepSec, NSArray *extra) {
     NSMutableArray *ids = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
     for (int i = 0; i < count; i++) [ids addObject:@(idval < 0 ? i : idval)];
 
     MxWriteCase([tag stringByAppendingString:@"_ENC"]);
-    [[ProbeLog shared] log:@"VT ps2 === %@ exit-probe count=%d %dx%d", tag, count, w, h];
+    [[ProbeLog shared] log:@"VT ps2 === %@ exit-probe count=%d %dx%d extra=%lu",
+        tag, count, w, h, (unsigned long)extra.count];
 
     VTCompressionSessionRef s = MxCreate(0, w, h);
     if (s) {
+        for (NSArray *pair in extra) {
+            OSStatus es = VTSessionSetProperty((VTSessionRef)s,
+                (__bridge CFStringRef)pair[0], (__bridge CFTypeRef)pair[1]);
+            [[ProbeLog shared] log:@"VT ps2 [%@] set %@ = %@ -> %d",
+                tag, pair[0], pair[1], (int)es];
+        }
         OSStatus st = VTSessionSetProperty((VTSessionRef)s,
             CFSTR("UserParameterSetsIds"), (__bridge CFTypeRef)ids);
         [[ProbeLog shared] log:@"VT ps2 [%@] set UPS=%d", tag, (int)st];
@@ -393,10 +400,34 @@ static void PSExit(NSString *tag, int count, int idval, int w, int h, int keepSe
     exit(0);
 }
 
+static void PSExit(NSString *tag, int count, int idval, int w, int h, int keepSec) {
+    PSExitProps(tag, count, idval, w, h, keepSec, @[]);
+}
+
 void ProbeVT_PS11_HD_Exit(void) { PSExit(@"UPS11_HD_EXIT", 11, -1, 1920, 1080, 5); }
 void ProbeVT_PS11_64_Exit(void) { PSExit(@"UPS11_64_EXIT", 11, -1, 64, 64, 5); }
 void ProbeVT_PS11_HD_Keep(void) { PSExit(@"UPS11_HD_KEEP", 11, -1, 1920, 1080, 300); }
 void ProbeVT_PS11_64_Keep(void) { PSExit(@"UPS11_64_KEEP", 11, -1, 64, 64, 300); }
+
+// DVA-shaping sweep: resolution / UPS count / extra AVE properties. Each probe
+// leaks one 1080p session and exits; the delayed dart-ave panic's DVA maps the
+// offset as a function of the session configuration.
+void ProbeVT_PS11_720_Exit(void) {
+    PSExit(@"UPS11_720_EXIT", 11, -1, 1280, 720, 5);
+}
+void ProbeVT_PS11_1080_12_Exit(void) {
+    PSExit(@"UPS11_1080_12_EXIT", 12, -1, 1920, 1080, 5);
+}
+void ProbeVT_PS11_1080_21_Exit(void) {
+    PSExit(@"UPS11_1080_21_EXIT", 21, -1, 1920, 1080, 5);
+}
+void ProbeVT_PS11_1080_NTL8_Exit(void) {
+    PSExitProps(@"UPS11_1080_NTL8_EXIT", 11, -1, 1920, 1080, 5,
+                @[ @[ @"NumberOfTemporalLayers", @8 ] ]);
+}
+void ProbeVT_PS11_1080_Odd_Exit(void) {
+    PSExit(@"UPS11_1080_ODD_EXIT", 11, -1, 1918, 1080, 5);
+}
 
 // ---------------------------------------------------------------------------
 // ProbeVT_LayerCfg: temporal layers, slices, base layer rate, temporal-level

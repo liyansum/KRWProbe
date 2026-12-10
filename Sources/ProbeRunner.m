@@ -21,8 +21,9 @@
 
 - (NSArray<NSString *> *)riskyNames {
     return @[ @"iosurface_uaf", @"f1oob", @"iogpu_race",
-              @"vt_ps11_hd_exit", @"vt_ps11_64_exit",
-              @"vt_ps11_hd_keep", @"vt_ps11_64_keep" ];
+              @"vt_ps11_64_exit", @"vt_ps11_720_exit",
+              @"vt_ps11_1080_12_exit", @"vt_ps11_1080_21_exit",
+              @"vt_ps11_1080_ntl8_exit", @"vt_ps11_1080_odd_exit" ];
 }
 
 - (void)runSafeQueue {
@@ -30,17 +31,17 @@
 }
 
 - (void)runRiskyQueue {
-    [self runQueue:self.riskyNames key:@"riskyIndexV14"];
+    [self runQueue:self.riskyNames key:@"riskyIndexV15"];
 }
 
 - (void)skipRisky {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    NSInteger i = [d integerForKey:@"riskyIndexV14"];
+    NSInteger i = [d integerForKey:@"riskyIndexV15"];
     NSInteger n = (NSInteger)self.riskyNames.count;
     if (i < 0) i = 0;
     if (i < n) i++;
-    [d setInteger:i forKey:@"riskyIndexV14"];
-    [d removeObjectForKey:@"riskyIndexV14.last"];
+    [d setInteger:i forKey:@"riskyIndexV15"];
+    [d removeObjectForKey:@"riskyIndexV15.last"];
     [d synchronize];
     [[ProbeLog shared] log:@"skip: risky queue -> %ld/%lu", (long)i, (unsigned long)n];
 }
@@ -112,6 +113,11 @@
     if ([name isEqualToString:@"vt_ps11_64_exit"])     { ProbeVT_PS11_64_Exit(); return; }
     if ([name isEqualToString:@"vt_ps11_hd_keep"])     { ProbeVT_PS11_HD_Keep(); return; }
     if ([name isEqualToString:@"vt_ps11_64_keep"])     { ProbeVT_PS11_64_Keep(); return; }
+    if ([name isEqualToString:@"vt_ps11_720_exit"])    { ProbeVT_PS11_720_Exit(); return; }
+    if ([name isEqualToString:@"vt_ps11_1080_12_exit"]){ ProbeVT_PS11_1080_12_Exit(); return; }
+    if ([name isEqualToString:@"vt_ps11_1080_21_exit"]){ ProbeVT_PS11_1080_21_Exit(); return; }
+    if ([name isEqualToString:@"vt_ps11_1080_ntl8_exit"]){ ProbeVT_PS11_1080_NTL8_Exit(); return; }
+    if ([name isEqualToString:@"vt_ps11_1080_odd_exit"]){ ProbeVT_PS11_1080_Odd_Exit(); return; }
     if ([name isEqualToString:@"vt_layercfg"])         { ProbeVT_LayerCfg(); return; }
     if ([name isEqualToString:@"vt_mctf"])             { ProbeVT_MCTF(); return; }
     if ([name isEqualToString:@"vt_aux"])              { ProbeVT_Aux(); return; }
@@ -137,7 +143,7 @@
 
 - (void)reset {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    for (NSString *key in @[ @"safeIndex", @"safeIndexV3", @"safeIndexV4", @"safeIndexV5", @"safeIndexV6", @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"riskyIndexV12", @"riskyIndexV13", @"riskyIndexV14", @"safeIndex.last", @"safeIndexV3.last", @"safeIndexV4.last", @"safeIndexV5.last", @"safeIndexV6.last", @"riskyIndex.last", @"riskyIndexV9.last", @"riskyIndexV10.last", @"riskyIndexV11.last", @"riskyIndexV12.last", @"riskyIndexV13.last", @"riskyIndexV14.last" ]) {
+    for (NSString *key in @[ @"safeIndex", @"safeIndexV3", @"safeIndexV4", @"safeIndexV5", @"safeIndexV6", @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"riskyIndexV12", @"riskyIndexV13", @"riskyIndexV14", @"riskyIndexV15", @"safeIndex.last", @"safeIndexV3.last", @"safeIndexV4.last", @"safeIndexV5.last", @"safeIndexV6.last", @"riskyIndex.last", @"riskyIndexV9.last", @"riskyIndexV10.last", @"riskyIndexV11.last", @"riskyIndexV12.last", @"riskyIndexV13.last", @"riskyIndexV14.last", @"riskyIndexV15.last" ]) {
         [d removeObjectForKey:key];
     }
     [d synchronize];
@@ -147,9 +153,9 @@
 - (NSString *)status {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     NSInteger s = [d integerForKey:@"safeIndexV6"];
-    NSInteger r = [d integerForKey:@"riskyIndexV14"];
+    NSInteger r = [d integerForKey:@"riskyIndexV15"];
     NSString *sl = [d stringForKey:@"safeIndexV6.last"];
-    NSString *rl = [d stringForKey:@"riskyIndexV14.last"];
+    NSString *rl = [d stringForKey:@"riskyIndexV15.last"];
     return [NSString stringWithFormat:@"safe=%ld/%lu last=%@  risky=%ld/%lu last=%@",
             (long)s, (unsigned long)self.safeNames.count, sl ?: @"-",
             (long)r, (unsigned long)self.riskyNames.count, rl ?: @"-"];
