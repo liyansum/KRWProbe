@@ -9,6 +9,7 @@ void ProbeF1OOB(void);
 void ProbeIOGPU_Race(void);
 void ProbeVT_Encode(void);
 void ProbeVT_Dims(void);
+void ProbeVT_Prepare(void);
 void ProbeInfoLeak(void);
 
 void ProbeAVE_Open(void);

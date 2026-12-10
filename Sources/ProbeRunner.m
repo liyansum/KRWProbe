@@ -16,7 +16,7 @@
 }
 
 - (NSArray<NSString *> *)safeNames {
-    return @[ @"env", @"metal_env", @"vt_encode", @"vt_dims", @"infoleak", @"ave_open", @"iosurface_smoke", @"igmp_open", @"spec_open", @"scaler_safe" ];
+    return @[ @"env", @"metal_env", @"vt_encode", @"vt_prepare", @"vt_dims", @"infoleak", @"ave_open", @"iosurface_smoke", @"igmp_open", @"spec_open", @"scaler_safe" ];
 }
 
 - (NSArray<NSString *> *)riskyNames {
@@ -24,7 +24,7 @@
 }
 
 - (void)runSafeQueue {
-    [self runQueue:self.safeNames key:@"safeIndexV2"];
+    [self runQueue:self.safeNames key:@"safeIndexV3"];
 }
 
 - (void)runRiskyQueue {
@@ -82,6 +82,7 @@
     if ([name isEqualToString:@"iogpu_race"])          { ProbeIOGPU_Race(); return; }
     if ([name isEqualToString:@"vt_encode"])           { ProbeVT_Encode(); return; }
     if ([name isEqualToString:@"vt_dims"])             { ProbeVT_Dims(); return; }
+    if ([name isEqualToString:@"vt_prepare"])          { ProbeVT_Prepare(); return; }
     if ([name isEqualToString:@"infoleak"])            { ProbeInfoLeak(); return; }
     if ([name isEqualToString:@"ave_open"])            { ProbeAVE_Open(); return; }
     if ([name isEqualToString:@"ave_params"])          { ProbeAVE_Params(); return; }
@@ -104,7 +105,7 @@
 
 - (void)reset {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    for (NSString *key in @[ @"safeIndex", @"safeIndexV2", @"riskyIndex", @"riskyIndexV9", @"safeIndex.last", @"safeIndexV2.last", @"riskyIndex.last", @"riskyIndexV9.last" ]) {
+    for (NSString *key in @[ @"safeIndex", @"safeIndexV3", @"riskyIndex", @"riskyIndexV9", @"safeIndex.last", @"safeIndexV3.last", @"riskyIndex.last", @"riskyIndexV9.last" ]) {
         [d removeObjectForKey:key];
     }
     [d synchronize];
@@ -113,9 +114,9 @@
 
 - (NSString *)status {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    NSInteger s = [d integerForKey:@"safeIndexV2"];
+    NSInteger s = [d integerForKey:@"safeIndexV3"];
     NSInteger r = [d integerForKey:@"riskyIndexV9"];
-    NSString *sl = [d stringForKey:@"safeIndexV2.last"];
+    NSString *sl = [d stringForKey:@"safeIndexV3.last"];
     NSString *rl = [d stringForKey:@"riskyIndexV9.last"];
     return [NSString stringWithFormat:@"safe=%ld/%lu last=%@  risky=%ld/%lu last=%@",
             (long)s, (unsigned long)self.safeNames.count, sl ?: @"-",

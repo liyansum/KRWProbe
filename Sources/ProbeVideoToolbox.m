@@ -92,3 +92,59 @@ void ProbeVT_Dims(void) {
         }
     }
 }
+
+void ProbeVT_Prepare(void) {
+    NSDictionary *spec = @{
+        (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: @YES,
+        (__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES,
+    };
+    struct { int32_t w, h; const char *name; } dims[] = {
+        { 0x4000, 0x4000, "16k^2" },
+        { 0x8000, 0x8000, "32k^2" },
+        { 0xFFFF, 0xFFFF, "65535^2" },
+        { 0x10000, 0x10000, "64k^2" },
+        { 0x7fffffff, 2, "INT_MAXx2" },
+    };
+    for (int c = 0; c < 2; c++) {
+        CMVideoCodecType codec = c ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264;
+        const char *cn = c ? "HEVC" : "H264";
+        for (size_t i = 0; i < sizeof(dims) / sizeof(dims[0]); i++) {
+            VTCompressionSessionRef s = NULL;
+            OSStatus st = VTCompressionSessionCreate(kCFAllocatorDefault, dims[i].w, dims[i].h,
+                                                     codec, (__bridge CFDictionaryRef)spec,
+                                                     NULL, NULL, VTEncoderCallback, NULL, &s);
+            [[ProbeLog shared] log:@"VT prep: %s %s create=%d session=%p",
+                cn, dims[i].name, (int)st, s];
+            if (!s) continue;
+
+            OSStatus prep = VTCompressionSessionPrepareToEncodeFrames(s);
+            [[ProbeLog shared] log:@"VT prep: %s %s prepare=%d",
+                cn, dims[i].name, (int)prep];
+
+            if (prep == noErr) {
+                CVPixelBufferRef pb = NULL;
+                NSDictionary *attrs = @{ (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{} };
+                CVReturn cv = CVPixelBufferCreate(kCFAllocatorDefault, 64, 64,
+                                                  kCVPixelFormatType_32BGRA,
+                                                  (__bridge CFDictionaryRef)attrs, &pb);
+                if (cv == kCVReturnSuccess && pb) {
+                    gVTSem = dispatch_semaphore_create(0);
+                    CMTime pts = CMTimeMake(0, 30);
+                    CMTime dur = CMTimeMake(1, 30);
+                    VTEncodeInfoFlags flags = 0;
+                    OSStatus enc = VTCompressionSessionEncodeFrame(s, pb, pts, dur, NULL, NULL, &flags);
+                    [[ProbeLog shared] log:@"VT prep: %s %s small-frame encode=%d flags=%u",
+                        cn, dims[i].name, (int)enc, (unsigned)flags];
+                    if (enc == noErr) {
+                        dispatch_semaphore_wait(gVTSem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+                    }
+                    CVPixelBufferRelease(pb);
+                }
+                VTCompressionSessionCompleteFrames(s, kCMTimeInvalid);
+            }
+
+            VTCompressionSessionInvalidate(s);
+            CFRelease(s);
+        }
+    }
+}
