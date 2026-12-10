@@ -1,5 +1,5 @@
 {
-  "storage" : "cnn_frame_enhancer_96p.espresso.weights",
+  "storage" : "model.espresso.weights",
   "analyses" : {
 
   },
