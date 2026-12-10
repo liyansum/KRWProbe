@@ -59,3 +59,36 @@ void ProbeVT_Encode(void) {
     TryCodec(kCMVideoCodecType_H264, "H264");
     TryCodec(kCMVideoCodecType_HEVC, "HEVC");
 }
+
+void ProbeVT_Dims(void) {
+    NSDictionary *spec = @{
+        (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: @YES,
+        (__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES,
+    };
+    struct { int32_t w, h; const char *name; } dims[] = {
+        { 64, 64, "64x64" },
+        { 0, 0, "0x0" },
+        { 1, 1, "1x1" },
+        { 0x4000, 0x4000, "16k^2" },
+        { 0x8000, 0x8000, "32k^2" },
+        { 0xFFFF, 0xFFFF, "65535^2" },
+        { 0x10000, 0x10000, "64k^2" },
+        { 0x7fffffff, 2, "INT_MAXx2" },
+    };
+    for (int c = 0; c < 2; c++) {
+        CMVideoCodecType codec = c ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264;
+        const char *cn = c ? "HEVC" : "H264";
+        for (size_t i = 0; i < sizeof(dims) / sizeof(dims[0]); i++) {
+            VTCompressionSessionRef s = NULL;
+            OSStatus st = VTCompressionSessionCreate(kCFAllocatorDefault, dims[i].w, dims[i].h,
+                                                     codec, (__bridge CFDictionaryRef)spec,
+                                                     NULL, NULL, VTEncoderCallback, NULL, &s);
+            [[ProbeLog shared] log:@"VT dims: %s %s (%dx%d) create=%d session=%p",
+                cn, dims[i].name, dims[i].w, dims[i].h, (int)st, s];
+            if (s) {
+                VTCompressionSessionInvalidate(s);
+                CFRelease(s);
+            }
+        }
+    }
+}
