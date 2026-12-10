@@ -142,6 +142,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v1.6 run: `48489164549`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.6>
   - Focused `UserParameterSetsIds` repro: `vt_ps10/11/11_63/12/11_hd/11_prep`, one count per probe. Each waits up to 150s for the malfunction callback, then creates a dummy AVE session to trigger the delayed DART fault. The v1.5 full matrix found the trigger: HEVC 11 IDs → `-17691` after 120s → `dart-ave` PTE-invalid panic.
   - SHA-256: `07f31688638321226d9e83905b4a3f47bddff0e45eb9f7a543f41ebdf4ab6998`
+- v1.7 run: `48492238602`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.7>
+  - Fast PS path (`vt_ps10/11/11_63/prep`: one encode, max 125s, no dummy/invalidate/sleep) and `vt_ps11_teardown` (the exact v1.5 sequence: CompleteFrames → Invalidate/Release → new H264 session). `vt_ps12` removed from the queue; `vt_ps11_hd` optional/last. Adds **Skip next risky probe**.
+  - SHA-256: `51258e322c5cb5b7857c1685224c3e4861dc65525e3ed57a95ba9088b649cfcf`
 
 ## Before you run
 
