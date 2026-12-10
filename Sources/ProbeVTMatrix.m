@@ -202,6 +202,26 @@ void ProbeVT_PS(void) {
                             @"p": P(@"RequiredHEVCVideoParameterSetRepFormatBitDepths", depths) }];
     }
 
+    // ChromaQPIndexOffsetMultiPPS: a multi-PPS path that can inflate the
+    // parameter-set list without touching UserParameterSetsIds.
+    NSArray *ppsCounts = @[ @1, @2, @3, @10, @20, @21, @22, @32, @64 ];
+    for (NSNumber *pn in ppsCounts) {
+        int n = pn.intValue;
+        NSMutableArray *zeros = [NSMutableArray array];
+        NSMutableArray *ones = [NSMutableArray array];
+        for (int i = 0; i < n; i++) {
+            [zeros addObject:@0];
+            [ones addObject:@1];
+        }
+        NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)n];
+        [cases addObject:@{ @"n": [NSString stringWithFormat:@"MULTIPPS_%d", n],
+                            @"p": P(@"ChromaQPIndexOffsetMultiPPS", zeros) }];
+        [cases addObject:@{ @"n": [NSString stringWithFormat:@"MULTIPPS_%d_ones", n],
+                            @"p": P(@"ChromaQPIndexOffsetMultiPPS", ones) }];
+        [cases addObject:@{ @"n": [NSString stringWithFormat:@"MULTIPPS_%d_data", n],
+                            @"p": P(@"ChromaQPIndexOffsetMultiPPS", data) }];
+    }
+
     MxRunCases(cases);
 }
 
