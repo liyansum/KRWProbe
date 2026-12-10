@@ -440,6 +440,90 @@ void ProbeVT_PS11_1080_Odd4_Exit(void) {
 void ProbeVT_PS11_1080_Odd5_Exit(void) {
     PSExit(@"UPS11_1080_ODD5_EXIT", 11, -1, 1912, 1080, 5);
 }
+static void MxEncodePB(VTCompressionSessionRef s, CVPixelBufferRef pb, NSString *label, int timeoutSec) {
+    gMxSem = dispatch_semaphore_create(0);
+    gMxLabel = label;
+    CMTime pts = CMTimeMake(0, 30);
+    CMTime dur = CMTimeMake(1, 30);
+    NSDictionary *fp = @{ (__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES };
+    VTEncodeInfoFlags flags = 0;
+    OSStatus st = VTCompressionSessionEncodeFrame(s, pb, pts, dur,
+                                                  (__bridge CFDictionaryRef)fp, NULL, &flags);
+    [[ProbeLog shared] log:@"VT ps2 [%@] enc st=%d flags=%u (wait %ds)",
+        label, (int)st, (unsigned)flags, timeoutSec];
+    if (st == noErr) {
+        dispatch_semaphore_wait(gMxSem, dispatch_time(DISPATCH_TIME_NOW,
+                                                      (int64_t)timeoutSec * NSEC_PER_SEC));
+    }
+}
+
+// No-panic check: fill the input IOSurface with 0xAB, encode, then count how
+// many bytes changed. If the OOB DMA write lands in the input surface, the
+// count is nonzero. A 10-ID control distinguishes encoder-side writes.
+static void PSCheck(NSString *tag, int count, int w, int h) {
+    NSMutableArray *ids = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+    for (int i = 0; i < count; i++) [ids addObject:@(i)];
+
+    MxWriteCase([tag stringByAppendingString:@"_ENC"]);
+    [[ProbeLog shared] log:@"VT ps2 === %@ input-check count=%d %dx%d", tag, count, w, h];
+
+    VTCompressionSessionRef s = MxCreate(0, w, h);
+    if (!s) { exit(0); }
+
+    OSStatus st = VTSessionSetProperty((VTSessionRef)s,
+        CFSTR("UserParameterSetsIds"), (__bridge CFTypeRef)ids);
+    [[ProbeLog shared] log:@"VT ps2 [%@] set UPS=%d", tag, (int)st];
+    OSStatus prep = VTCompressionSessionPrepareToEncodeFrames(s);
+    [[ProbeLog shared] log:@"VT ps2 [%@] prepare=%d", tag, (int)prep];
+
+    NSDictionary *attrs = @{ (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{} };
+    CVPixelBufferRef pb = NULL;
+    CVReturn cv = CVPixelBufferCreate(kCFAllocatorDefault, w, h,
+                                      kCVPixelFormatType_32BGRA,
+                                      (__bridge CFDictionaryRef)attrs, &pb);
+    if (cv != kCVReturnSuccess || !pb) {
+        [[ProbeLog shared] log:@"VT ps2 [%@] pixelbuffer=%d", tag, (int)cv];
+        exit(0);
+    }
+
+    CVPixelBufferLockBaseAddress(pb, 0);
+    uint8_t *base = CVPixelBufferGetBaseAddress(pb);
+    size_t bpr = CVPixelBufferGetBytesPerRow(pb);
+    size_t height = CVPixelBufferGetHeight(pb);
+    if (base) memset(base, 0xAB, bpr * height);
+    CVPixelBufferUnlockBaseAddress(pb, 0);
+
+    if (prep == noErr) {
+        MxEncodePB(s, pb, [tag stringByAppendingString:@"_ENC"], 125);
+    }
+
+    CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+    base = CVPixelBufferGetBaseAddress(pb);
+    size_t changed = 0;
+    size_t first = (size_t)-1;
+    if (base) {
+        for (size_t y = 0; y < height; y++) {
+            const uint8_t *row = base + y * bpr;
+            for (size_t x = 0; x < bpr; x++) {
+                if (row[x] != 0xAB) {
+                    if (first == (size_t)-1) first = y * bpr + x;
+                    changed++;
+                }
+            }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+
+    [[ProbeLog shared] log:@"VT ps2 [%@] input changed=%zu first=0x%zx bpr=%zu h=%zu",
+        tag, changed, first, bpr, height];
+
+    CVPixelBufferRelease(pb);
+    exit(0);
+}
+
+void ProbeVT_PS11_1080_10_Check(void) { PSCheck(@"UPS11_1080_10_CHECK", 10, 1920, 1080); }
+void ProbeVT_PS11_1080_21_Check(void) { PSCheck(@"UPS11_1080_21_CHECK", 21, 1920, 1080); }
+
 void ProbeVT_PS11_1080_20_Exit(void) {
     PSExit(@"UPS11_1080_20_EXIT", 20, -1, 1920, 1080, 5);
 }

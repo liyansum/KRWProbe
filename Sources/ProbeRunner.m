@@ -21,8 +21,7 @@
 
 - (NSArray<NSString *> *)riskyNames {
     return @[ @"iosurface_uaf", @"f1oob", @"iogpu_race",
-              @"vt_ps11_1080_21_exit", @"vt_ps11_1080_odd2_exit",
-              @"vt_ps11_1080_20_exit" ];
+              @"vt_ps11_1080_10_check", @"vt_ps11_1080_21_check" ];
 }
 
 - (void)runSafeQueue {
@@ -30,17 +29,17 @@
 }
 
 - (void)runRiskyQueue {
-    [self runQueue:self.riskyNames key:@"riskyIndexV17"];
+    [self runQueue:self.riskyNames key:@"riskyIndexV18"];
 }
 
 - (void)skipRisky {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    NSInteger i = [d integerForKey:@"riskyIndexV17"];
+    NSInteger i = [d integerForKey:@"riskyIndexV18"];
     NSInteger n = (NSInteger)self.riskyNames.count;
     if (i < 0) i = 0;
     if (i < n) i++;
-    [d setInteger:i forKey:@"riskyIndexV17"];
-    [d removeObjectForKey:@"riskyIndexV17.last"];
+    [d setInteger:i forKey:@"riskyIndexV18"];
+    [d removeObjectForKey:@"riskyIndexV18.last"];
     [d synchronize];
     [[ProbeLog shared] log:@"skip: risky queue -> %ld/%lu", (long)i, (unsigned long)n];
 }
@@ -185,6 +184,8 @@ static NSString *QueueStamp(void) {
     if ([name isEqualToString:@"vt_ps11_1080_odd3_exit"]){ ProbeVT_PS11_1080_Odd3_Exit(); return; }
     if ([name isEqualToString:@"vt_ps11_1080_odd4_exit"]){ ProbeVT_PS11_1080_Odd4_Exit(); return; }
     if ([name isEqualToString:@"vt_ps11_1080_odd5_exit"]){ ProbeVT_PS11_1080_Odd5_Exit(); return; }
+    if ([name isEqualToString:@"vt_ps11_1080_10_check"]){ ProbeVT_PS11_1080_10_Check(); return; }
+    if ([name isEqualToString:@"vt_ps11_1080_21_check"]){ ProbeVT_PS11_1080_21_Check(); return; }
     if ([name isEqualToString:@"vt_layercfg"])         { ProbeVT_LayerCfg(); return; }
     if ([name isEqualToString:@"vt_mctf"])             { ProbeVT_MCTF(); return; }
     if ([name isEqualToString:@"vt_aux"])              { ProbeVT_Aux(); return; }
@@ -210,7 +211,7 @@ static NSString *QueueStamp(void) {
 
 - (void)reset {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    for (NSString *key in @[ @"safeIndex", @"safeIndexV3", @"safeIndexV4", @"safeIndexV5", @"safeIndexV6", @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"riskyIndexV12", @"riskyIndexV13", @"riskyIndexV14", @"riskyIndexV15", @"riskyIndexV16", @"riskyIndexV17", @"safeIndex.last", @"safeIndexV3.last", @"safeIndexV4.last", @"safeIndexV5.last", @"safeIndexV6.last", @"riskyIndex.last", @"riskyIndexV9.last", @"riskyIndexV10.last", @"riskyIndexV11.last", @"riskyIndexV12.last", @"riskyIndexV13.last", @"riskyIndexV14.last", @"riskyIndexV15.last", @"riskyIndexV16.last", @"riskyIndexV17.last" ]) {
+    for (NSString *key in @[ @"safeIndex", @"safeIndexV3", @"safeIndexV4", @"safeIndexV5", @"safeIndexV6", @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"riskyIndexV12", @"riskyIndexV13", @"riskyIndexV14", @"riskyIndexV15", @"riskyIndexV16", @"riskyIndexV17", @"riskyIndexV18", @"safeIndex.last", @"safeIndexV3.last", @"safeIndexV4.last", @"safeIndexV5.last", @"safeIndexV6.last", @"riskyIndex.last", @"riskyIndexV9.last", @"riskyIndexV10.last", @"riskyIndexV11.last", @"riskyIndexV12.last", @"riskyIndexV13.last", @"riskyIndexV14.last", @"riskyIndexV15.last", @"riskyIndexV16.last", @"riskyIndexV17.last", @"riskyIndexV18.last" ]) {
         [d removeObjectForKey:key];
     }
     [d synchronize];
@@ -222,9 +223,9 @@ static NSString *QueueStamp(void) {
 - (NSString *)status {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     NSInteger s = [d integerForKey:@"safeIndexV6"];
-    NSInteger r = [d integerForKey:@"riskyIndexV17"];
+    NSInteger r = [d integerForKey:@"riskyIndexV18"];
     NSString *sl = [d stringForKey:@"safeIndexV6.last"];
-    NSString *rl = [d stringForKey:@"riskyIndexV17.last"];
+    NSString *rl = [d stringForKey:@"riskyIndexV18.last"];
     return [NSString stringWithFormat:@"safe=%ld/%lu last=%@  risky=%ld/%lu last=%@",
             (long)s, (unsigned long)self.safeNames.count, sl ?: @"-",
             (long)r, (unsigned long)self.riskyNames.count, rl ?: @"-"];

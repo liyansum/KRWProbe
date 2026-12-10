@@ -35,6 +35,8 @@ void ProbeVT_PS11_1080_Odd3_Exit(void);
 void ProbeVT_PS11_1080_Odd4_Exit(void);
 void ProbeVT_PS11_1080_Odd5_Exit(void);
 void ProbeVT_PS11_1080_20_Exit(void);
+void ProbeVT_PS11_1080_10_Check(void);
+void ProbeVT_PS11_1080_21_Check(void);
 void ProbeVT_LayerCfg(void);
 void ProbeVT_MCTF(void);
 void ProbeVT_Aux(void);
