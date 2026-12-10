@@ -139,6 +139,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v1.5 run: `48486380636`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.5>
   - Batch AVE/VT matrix: `vt_props` dumps property metadata; `vt_ps` sweeps `UserParameterSetsIds` through the 21-entry `AVE_PSInfo_Make` boundary, `RequiredHEVC*` IDs, RepFormat arrays and `ChromaQPIndexOffsetMultiPPS`; `vt_layercfg`, `vt_mctf`, `vt_aux` cover temporal layers/slices/MCTF/auxiliary layers. Every case writes `last_case.txt`. `vt_bigframe` is removed from the risky queue.
   - SHA-256: `cacd219c1e96226e46cd04669a1ff802ae4d5c35bfcfdbf0cb3f54d388ea2efc`
+- v1.6 run: `48489164549`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.6>
+  - Focused `UserParameterSetsIds` repro: `vt_ps10/11/11_63/12/11_hd/11_prep`, one count per probe. Each waits up to 150s for the malfunction callback, then creates a dummy AVE session to trigger the delayed DART fault. The v1.5 full matrix found the trigger: HEVC 11 IDs → `-17691` after 120s → `dart-ave` PTE-invalid panic.
+  - SHA-256: `07f31688638321226d9e83905b4a3f47bddff0e45eb9f7a543f41ebdf4ab6998`
 
 ## Before you run
 
