@@ -136,6 +136,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v1.4 run: `48484973097`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.4>
   - Fixes the `f1oob` SIGSEGV (bounded self-read), adds an in-bounds GPU control write, adds `vt_props` (supported property dictionary) and `vt_mvhevc` (MV-HEVC layer IDs 2/3/4/8/16, IDs 62/63), moves `vt_bigframe` to the risky queue.
   - SHA-256: `44bba7edd43f1f9c353a82158c7fbd3938c9c670559bd7904c293573ea414888`
+- v1.5 run: `48486380636`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.5>
+  - Batch AVE/VT matrix: `vt_props` dumps property metadata; `vt_ps` sweeps `UserParameterSetsIds` through the 21-entry `AVE_PSInfo_Make` boundary, `RequiredHEVC*` IDs, RepFormat arrays and `ChromaQPIndexOffsetMultiPPS`; `vt_layercfg`, `vt_mctf`, `vt_aux` cover temporal layers/slices/MCTF/auxiliary layers. Every case writes `last_case.txt`. `vt_bigframe` is removed from the risky queue.
+  - SHA-256: `cacd219c1e96226e46cd04669a1ff802ae4d5c35bfcfdbf0cb3f54d388ea2efc`
 
 ## Before you run
 
