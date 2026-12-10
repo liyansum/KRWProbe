@@ -82,9 +82,11 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 ## Build / release
 
 - GitHub Actions workflow: `.github/workflows/build.yml` (`macos-15`, XcodeGen, unsigned build).
-- First successful run: `48469807187`.
-- Release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.1>
-- Unsigned IPA SHA-256: `cd7b5d49d0304f0bd829af6efd39eb66b6504cfa60c55a9241370a3594289f99`
+- v0.1 run: `48469807187`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.1>
+  - SHA-256: `cd7b5d49d0304f0bd829af6efd39eb66b6504cfa60c55a9241370a3594289f99`
+- v0.2 run: `48471965265`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.2>
+  - Adds `iosurface_spray` and `scaler_full`.
+  - SHA-256: `3618f9c1b15358e00177f36cd9f233f550e44336a16be8749ac2ebee372f23bc`
 
 ## Before you run
 
