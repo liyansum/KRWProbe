@@ -10,6 +10,9 @@ void ProbeIOGPU_Race(void);
 void ProbeVT_Encode(void);
 void ProbeVT_Dims(void);
 void ProbeVT_Prepare(void);
+void ProbeVT_BigFrame(void);
+void ProbeVT_MVHEVC(void);
+void ProbeVT_Props(void);
 void ProbeInfoLeak(void);
 
 void ProbeAVE_Open(void);
