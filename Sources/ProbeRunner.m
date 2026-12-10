@@ -1,0 +1,113 @@
+#import "ProbeRunner.h"
+#import "ProbeLog.h"
+#import "Probes.h"
+
+@interface ProbeRunner ()
+@property (nonatomic, assign) BOOL running;
+@end
+
+@implementation ProbeRunner
+
++ (instancetype)shared {
+    static ProbeRunner *obj = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ obj = [[ProbeRunner alloc] init]; });
+    return obj;
+}
+
+- (NSArray<NSString *> *)safeNames {
+    return @[ @"env", @"ave_open", @"iosurface_smoke", @"igmp_open", @"spec_open", @"scaler_safe" ];
+}
+
+- (NSArray<NSString *> *)riskyNames {
+    return @[ @"ave_params", @"igmp_uaf", @"iosurface_uaf", @"scaler_tile", @"spec_revoke" ];
+}
+
+- (void)runSafeQueue {
+    [self runQueue:self.safeNames key:@"safeIndex"];
+}
+
+- (void)runRiskyQueue {
+    [self runQueue:self.riskyNames key:@"riskyIndex"];
+}
+
+- (void)runQueue:(NSArray<NSString *> *)names key:(NSString *)key {
+    @synchronized (self) {
+        if (self.running) {
+            [[ProbeLog shared] log:@"queue %@ already running", key];
+            return;
+        }
+        self.running = YES;
+    }
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+        NSInteger start = [d integerForKey:key];
+        if (start < 0 || start >= (NSInteger)names.count) start = 0;
+
+        NSString *lastKey = [key stringByAppendingString:@".last"];
+        NSString *last = [d stringForKey:lastKey];
+        if (last.length && start < (NSInteger)names.count && [names[start] isEqualToString:last]) {
+            [[ProbeLog shared] log:@"resume: previous probe %@ did not finish (panic?) — skipping", last];
+            start++;
+        }
+
+        [[ProbeLog shared] log:@"queue %@ start at %ld/%lu", key, (long)start, (unsigned long)names.count];
+
+        for (NSInteger i = start; i < (NSInteger)names.count; i++) {
+            NSString *name = names[i];
+            [d setObject:name forKey:lastKey];
+            [d synchronize];
+            [[ProbeLog shared] begin:name index:i];
+            @autoreleasepool {
+                [self runProbeNamed:name];
+            }
+            [[ProbeLog shared] end:name result:@"ok"];
+            [d setInteger:i + 1 forKey:key];
+            [d removeObjectForKey:lastKey];
+            [d synchronize];
+        }
+
+        [[ProbeLog shared] log:@"queue %@ complete", key];
+        @synchronized (self) {
+            self.running = NO;
+        }
+    });
+}
+
+- (void)runProbeNamed:(NSString *)name {
+    if ([name isEqualToString:@"env"])                 { ProbeEnv(); return; }
+    if ([name isEqualToString:@"ave_open"])            { ProbeAVE_Open(); return; }
+    if ([name isEqualToString:@"ave_params"])          { ProbeAVE_Params(); return; }
+    if ([name isEqualToString:@"iosurface_smoke"])     { ProbeIOSurface_Smoke(); return; }
+    if ([name isEqualToString:@"iosurface_uaf"])       { ProbeIOSurface_UAF(); return; }
+    if ([name isEqualToString:@"igmp_open"])           { ProbeIGMP_Open(); return; }
+    if ([name isEqualToString:@"igmp_uaf"])            { ProbeIGMP_UAF(); return; }
+    if ([name isEqualToString:@"spec_open"])           { ProbeSpec_Open(); return; }
+    if ([name isEqualToString:@"spec_revoke"])         { ProbeSpec_Revoke(); return; }
+    if ([name isEqualToString:@"scaler_safe"])         { ProbeScaler_Safe(); return; }
+    if ([name isEqualToString:@"scaler_tile"])         { ProbeScaler_Tile(); return; }
+    [[ProbeLog shared] log:@"unknown probe %@", name];
+}
+
+- (void)reset {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    for (NSString *key in @[ @"safeIndex", @"riskyIndex", @"safeIndex.last", @"riskyIndex.last" ]) {
+        [d removeObjectForKey:key];
+    }
+    [d synchronize];
+    [[ProbeLog shared] log:@"queue state reset"];
+}
+
+- (NSString *)status {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    NSInteger s = [d integerForKey:@"safeIndex"];
+    NSInteger r = [d integerForKey:@"riskyIndex"];
+    NSString *sl = [d stringForKey:@"safeIndex.last"];
+    NSString *rl = [d stringForKey:@"riskyIndex.last"];
+    return [NSString stringWithFormat:@"safe=%ld/%lu last=%@  risky=%ld/%lu last=%@",
+            (long)s, (unsigned long)self.safeNames.count, sl ?: @"-",
+            (long)r, (unsigned long)self.riskyNames.count, rl ?: @"-"];
+}
+
+@end

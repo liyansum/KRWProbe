@@ -1,0 +1,10 @@
+build/
+DerivedData/
+Payload/
+*.ipa
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+.DS_Store
+probe.log
+probes.jsonl
+last_probe.txt

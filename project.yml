@@ -1,0 +1,41 @@
+name: KRWProbe
+options:
+  bundleIdPrefix: com.krw
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+    DEVELOPMENT_TEAM: ""
+    TARGETED_DEVICE_FAMILY: "1"
+    CLANG_ENABLE_OBJC_ARC: YES
+    CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+    GCC_ENABLE_CPP_EXCEPTIONS: YES
+targets:
+  KRWProbe:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.krw.probe
+        PRODUCT_NAME: KRWProbe
+        INFOPLIST_FILE: Resources/Info.plist
+        OTHER_LDFLAGS:
+          - "-framework Foundation"
+          - "-framework UIKit"
+          - "-framework IOKit"
+          - "-framework CoreFoundation"
+schemes:
+  KRWProbe:
+    build:
+      targets:
+        KRWProbe: all
+    run:
+      config: Release
+    archive:
+      config: Release

@@ -1,0 +1,22 @@
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+void ProbeEnv(void);
+
+void ProbeAVE_Open(void);
+void ProbeAVE_Params(void);
+
+void ProbeIOSurface_Smoke(void);
+void ProbeIOSurface_UAF(void);
+
+void ProbeIGMP_Open(void);
+void ProbeIGMP_UAF(void);
+
+void ProbeSpec_Open(void);
+void ProbeSpec_Revoke(void);
+
+void ProbeScaler_Safe(void);
+void ProbeScaler_Tile(void);
+
+NS_ASSUME_NONNULL_END
