@@ -59,13 +59,13 @@ static void CallAVE(uint8_t *buf, const char *tag, uint32_t selector) {
 
 void ProbeAVE_Params(void) {
     if (!OpenAVE()) {
-        [[ProbeLog shared] log:@"AVE params: skipped (not openable)";
+        [[ProbeLog shared] log:@"AVE params: skipped (not openable)"];
         return;
     }
 
     uint8_t *buf = calloc(1, 0x12C10);
     if (!buf) {
-        [[ProbeLog shared] log:@"AVE params: calloc failed";
+        [[ProbeLog shared] log:@"AVE params: calloc failed"];
         return;
     }
 
