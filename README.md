@@ -60,6 +60,13 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
   -configuration Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 ```
 
+## Build / release
+
+- GitHub Actions workflow: `.github/workflows/build.yml` (`macos-15`, XcodeGen, unsigned build).
+- First successful run: `48469807187`.
+- Release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.1>
+- Unsigned IPA SHA-256: `cd7b5d49d0304f0bd829af6efd39eb66b6504cfa60c55a9241370a3594289f99`
+
 ## Before you run
 
 - Use only a device you own, with a backup.
