@@ -154,6 +154,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v1.10 run: `48503939878`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.10>
   - Fixes the v1.9 resume bug: exit(0) probes never advanced `riskyIndexV15`, so Resume alternated 64/720. The queue index is reserved before each probe, and the start is recovered from `probes.jsonl` (max risky begin index + 1). Reset writes `queue_reset.txt` so old log entries don't drag it back. Key `riskyIndexV16`.
   - SHA-256: `03d3a320ec078ae9bdc8509e19f997ab506d088402ad2800dee51c127e47344a`
+- v1.11 run: `48508486247`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.11>
+  - Short 1080 sweep after the DVA curve was established: `vt_ps11_1080_21_exit` (repeat the first no-panic candidate), `vt_ps11_1080_odd2_exit` (1916x1080, +8KB DVA shift test), `vt_ps11_1080_20_exit` (optional bracket). Key `riskyIndexV17`; old-log index guard.
+  - SHA-256: `8f67f9bd1649094b6bd5dd184497fc128952db251989961000662c481c357824`
 
 ## Before you run
 
