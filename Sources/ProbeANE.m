@@ -61,11 +61,26 @@ static BOOL ANE_LoadBase(NSString *base, NSString *tag) {
         return NO;
     }
 
-    id client = ((id (*)(id, SEL))objc_msgSend)(
-        ((id (*)(id, SEL))objc_msgSend)(clientClass, sel_registerName("alloc")),
-        sel_registerName("init"));
+    // -[_ANEClient init] is a stub that always returns nil in this build.
+    // The designated initializer is initWithRestrictedAccessAllowed:.
+    SEL initSel = sel_registerName("initWithRestrictedAccessAllowed:");
+    id client = nil;
+    if ([clientClass instancesRespondToSelector:initSel]) {
+        id alloc = ((id (*)(id, SEL))objc_msgSend)(clientClass, sel_registerName("alloc"));
+        client = ((id (*)(id, SEL, BOOL))objc_msgSend)(alloc, initSel, NO);
+        [log log:@"ANE %@: initWithRestrictedAccessAllowed:NO -> %p", base, (__bridge void *)client];
+        if (!client) {
+            alloc = ((id (*)(id, SEL))objc_msgSend)(clientClass, sel_registerName("alloc"));
+            client = ((id (*)(id, SEL, BOOL))objc_msgSend)(alloc, initSel, YES);
+            [log log:@"ANE %@: initWithRestrictedAccessAllowed:YES -> %p", base, (__bridge void *)client];
+        }
+    } else {
+        client = ((id (*)(id, SEL))objc_msgSend)(
+            ((id (*)(id, SEL))objc_msgSend)(clientClass, sel_registerName("alloc")),
+            sel_registerName("init"));
+    }
     if (!client) {
-        [log log:@"ANE %@: _ANEClient init returned nil", base];
+        [log log:@"ANE %@: _ANEClient initialization returned nil", base];
         return NO;
     }
 
