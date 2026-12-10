@@ -145,6 +145,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v1.7 run: `48492238602`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.7>
   - Fast PS path (`vt_ps10/11/11_63/prep`: one encode, max 125s, no dummy/invalidate/sleep) and `vt_ps11_teardown` (the exact v1.5 sequence: CompleteFrames → Invalidate/Release → new H264 session). `vt_ps12` removed from the queue; `vt_ps11_hd` optional/last. Adds **Skip next risky probe**.
   - SHA-256: `51258e322c5cb5b7857c1685224c3e4861dc65525e3ed57a95ba9088b649cfcf`
+- v1.8 run: `48496045474`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.8>
+  - Deferred-panic probe set: `vt_ps11_hd_exit` (1080p UPS11 → 125s → exit(0)), `vt_ps11_64_exit` (64x64), `vt_ps11_hd_keep` / `vt_ps11_64_keep` (300s keepalive). One UPS session per launch, no layercfg/mctf/aux contamination. Targets the second `dart-ave` panic (DVA `0x100035d7b80`) after the v1.7 run.
+  - SHA-256: `6a5801662f1d4cf85ce46265e83a7f6941807b461612011dc8123e7dd8dc4d0c`
 
 ## Before you run
 
