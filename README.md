@@ -123,6 +123,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v1.0 run: `48479661920`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.0>
   - Parallel tracks: Metal `f1oob`, `iogpu_race` (CVE-2026-84495), `vt_encode` (AVE cluster), `infoleak` (CVE-2026-112665).
   - SHA-256: `0e63ee6059d546d8cff3cb4702a98fde5ff368bef421385990407c8582930a41`
+- v1.1 run: `48480283676`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.1>
+  - Adds "Share all logs (zip)" via a store-only ZIP writer.
+  - SHA-256: `6cf157e549c8bce6358f73c9f67c04dd56d23782f8896f1432f5ab9c34c73615`
 
 ## Before you run
 
