@@ -28,6 +28,8 @@ Risky queue (may panic):
 | `igmp_uaf` | `IP_ADD_MEMBERSHIP` / `IP_DROP_MEMBERSHIP` cycles (CVE-2026-65350 class) |
 | `iosurface_uaf` | async selector 17 + lock/unlock threads + close-before-release (CVE-2026-112477) |
 | `iosurface_spray` | multi-client register/close + client/surface spray (UAF reclaim test) |
+| `scaler_crop` | targeted crop/region cases around the full-matrix panic DVA |
+| `scaler_repro` | targeted compressed-tile cases around the full-matrix stop point |
 | `scaler_full` | full crop/tile matrix (the path that panicked locally) |
 | `scaler_tile` | compressed/tile plane offset cases fixed in 27.3 |
 | `spec_revoke` | pty `revoke()` + ioctl race (27.2 spec_vnops gate) |
@@ -41,8 +43,13 @@ Risky queue (may panic):
   dead**; AVE firmware work would need a VideoToolbox indirect path.
 - `iosurface_uaf`: 200 rounds, register `kr=0`, **no panic** (expected on A16
   without MTE); needs reclaim instrumentation → added `iosurface_spray`.
+- `iosurface_spray`: 40 rounds, no panic (v0.3); no IOSurface panic log was captured.
+- `scaler_full`: **begin without end; device panicked at 12:34:35** with
+  `dart-scaler` write to `DVA 0x10000004000` (PTE invalid). This is the
+  crop/region field-as-page-index family, not the compressed-tile family.
+  v0.4 adds `scaler_crop` to pinpoint the layout/offset with smaller values.
 - `igmp_uaf`: add/drop return 0, no panic; **no IGMPv2 query was sent**, so the
-  v1/v2 gadget path was not exercised.
+  v1/v2 gadget path was not exercised (no WLAN during the test).
 - `scaler_safe`: returned -1 (transform call shape still wrong);
   `scaler_tile` returned 0 without panic → added `scaler_full` (the path that
   panicked in the earlier local run).
@@ -90,6 +97,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v0.3 run: `48472255199`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.3>
   - Versioned risky queue key (`riskyIndexV2`) so it starts at probe 0.
   - SHA-256: `b3524a83d1a6061f50d5f2206afe11f061cca82ced473994ed3d9167b8c54cbd`
+- v0.4 run: `48473886547`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.4>
+  - Adds `scaler_crop` / `scaler_repro`; queue key `riskyIndexV4`.
+  - SHA-256: `b346742ef478696d403db5b0b3cb808727ffbb0711d28e5ba9ebd7537618a3ff`
 
 ## Before you run
 
