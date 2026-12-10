@@ -41,8 +41,8 @@ void ProbeScaler_Repro(void) {
 }
 
 void ProbeScaler_Crop(void) {
-    [[ProbeLog shared] log:@"scaler crop: one-accelerator crop/region sweep (panic DVA family)"];
-    const int64_t offsets[] = { 0x40, 0x100, 0x1000, 0x10000, 0x100000 };
+    [[ProbeLog shared] log:@"scaler crop: exact probe_crop_offsets order (panic DVA family)"];
+    const int64_t offsets[] = { 0, 0x40, 0x100, 0x1000, 0x100000, 0x7fffffff };
     int r = run_scaler_crop_sweep(offsets, (int)(sizeof(offsets) / sizeof(offsets[0])));
     [[ProbeLog shared] log:@"scaler crop: sweep returned %d", r];
 }

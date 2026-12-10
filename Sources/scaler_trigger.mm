@@ -719,17 +719,18 @@ int run_scaler_crop_sweep(const int64_t *offsets, int count) {
     }
 
     uint32_t cmd = 0;
-    // Match probe_crop_offsets order exactly: CGRect2, U32_8 sy, I64_8 sy,
-    // U32_4[2] y, U32_8 dy. Accelerator warm-up/state depends on this order.
-    for (int layout = 0; layout < 5; layout++) {
-        const char *name = "CGRect2 src.y";
-        if (layout == 1) name = "u32_8 sy";
-        else if (layout == 2) name = "i64_8 sy";
-        else if (layout == 3) name = "u32_4[2] y";
-        else if (layout == 4) name = "u32_8 dy";
+    // Match probe_crop_offsets EXACTLY: offset outer, layout inner, including
+    // offset 0 (valid warm-up) and 0x7fffffff. The per-layout-outer order in
+    // v0.6 did not reproduce the full-matrix crash.
+    for (int i = 0; i < count; i++) {
+        int64_t off = offsets[i];
+        for (int layout = 0; layout < 5; layout++) {
+            const char *name = "CGRect2 src.y";
+            if (layout == 1) name = "u32_8 sy";
+            else if (layout == 2) name = "i64_8 sy";
+            else if (layout == 3) name = "u32_4[2] y";
+            else if (layout == 4) name = "u32_8 dy";
 
-        for (int i = 0; i < count; i++) {
-            int64_t off = offsets[i];
             if (layout == 0) {
                 CropCGRect2 crop;
                 crop.src = CGRectMake(0, (CGFloat)off, 32, 32);
