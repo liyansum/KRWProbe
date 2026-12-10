@@ -129,6 +129,13 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v1.2 run: `48482175660`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.2>
   - Adds `vt_dims` (extreme H.264/HEVC dimensions) and per-victim `F1OOB` gpuAddress targeting.
   - SHA-256: `73b7b1066547107b28a6f4bcfa04a9094611d531376b7b1c124a933c40f95156`
+- v1.3 run: `48482836501`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.3>
+  - Adds `vt_prepare` (PrepareToEncodeFrames on extreme dims) and `F1OOB` self-read.
+  - The self-read went past the surface mapping and SIGSEGV'd the app; v1.4 fixes it.
+  - SHA-256: `a6902842b789f41131fc2f4e8b75bebc32cfdf06f8654aeb2a9081d550add548`
+- v1.4 run: `48484973097`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.4>
+  - Fixes the `f1oob` SIGSEGV (bounded self-read), adds an in-bounds GPU control write, adds `vt_props` (supported property dictionary) and `vt_mvhevc` (MV-HEVC layer IDs 2/3/4/8/16, IDs 62/63), moves `vt_bigframe` to the risky queue.
+  - SHA-256: `44bba7edd43f1f9c353a82158c7fbd3938c9c670559bd7904c293573ea414888`
 
 ## Before you run
 
