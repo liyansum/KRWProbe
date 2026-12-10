@@ -229,7 +229,7 @@ void ProbeVT_Props(void) {
         if (!s) continue;
 
         CFDictionaryRef dict = NULL;
-        OSStatus ps = VTSessionCopySupportedPropertyDictionary(s, &dict);
+        OSStatus ps = VTSessionCopySupportedPropertyDictionary((VTSessionRef)s, &dict);
         [[ProbeLog shared] log:@"VT props: %s supported status=%d count=%ld",
             names[c], (int)ps, dict ? (long)CFDictionaryGetCount(dict) : -1];
 
@@ -296,11 +296,11 @@ void ProbeVT_MVHEVC(void) {
                 (unsigned long)ci, (unsigned long)layers.count, (int)st, s];
             if (!s) continue;
 
-            OSStatus ls = VTCompressionSessionSetProperty(s,
+            OSStatus ls = VTSessionSetProperty((VTSessionRef)s,
                 kVTCompressionPropertyKey_MVHEVCVideoLayerIDs, (__bridge CFTypeRef)layers);
             NSMutableArray<NSNumber *> *views = [NSMutableArray arrayWithCapacity:layers.count];
             for (NSUInteger i = 0; i < layers.count; i++) [views addObject:@(i)];
-            OSStatus vs = VTCompressionSessionSetProperty(s,
+            OSStatus vs = VTSessionSetProperty((VTSessionRef)s,
                 kVTCompressionPropertyKey_MVHEVCViewIDs, (__bridge CFTypeRef)views);
             [[ProbeLog shared] log:@"VT mvhevc[%lu]: setLayerIDs=%d setViewIDs=%d layers=%@",
                 (unsigned long)ci, (int)ls, (int)vs, layers];
