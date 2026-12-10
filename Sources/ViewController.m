@@ -49,8 +49,24 @@
     buttons.axis = UILayoutConstraintAxisVertical;
     buttons.spacing = 8;
 
+    // The button list is taller than the screen on iPhone 14 Pro.  Put it in
+    // its own scroll view so buttons never overlap or become untappable.
+    UIScrollView *buttonScroll = [[UIScrollView alloc] init];
+    buttonScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    buttonScroll.showsVerticalScrollIndicator = YES;
+    buttonScroll.alwaysBounceVertical = YES;
+    [buttonScroll addSubview:buttons];
+    buttons.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [buttons.leadingAnchor constraintEqualToAnchor:buttonScroll.contentLayoutGuide.leadingAnchor],
+        [buttons.trailingAnchor constraintEqualToAnchor:buttonScroll.contentLayoutGuide.trailingAnchor],
+        [buttons.topAnchor constraintEqualToAnchor:buttonScroll.contentLayoutGuide.topAnchor],
+        [buttons.bottomAnchor constraintEqualToAnchor:buttonScroll.contentLayoutGuide.bottomAnchor],
+        [buttons.widthAnchor constraintEqualToAnchor:buttonScroll.frameLayoutGuide.widthAnchor],
+    ]];
+
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        note, self.statusLabel, buttons, self.logView
+        note, self.statusLabel, buttonScroll, self.logView
     ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 12;
@@ -63,7 +79,8 @@
         [stack.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-16],
         [stack.topAnchor constraintEqualToAnchor:guide.topAnchor constant:12],
         [stack.bottomAnchor constraintEqualToAnchor:guide.bottomAnchor constant:-12],
-        [self.logView.heightAnchor constraintGreaterThanOrEqualToConstant:320],
+        [buttonScroll.heightAnchor constraintEqualToConstant:260],
+        [self.logView.heightAnchor constraintGreaterThanOrEqualToConstant:220],
     ]];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
