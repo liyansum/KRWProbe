@@ -20,6 +20,8 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+    resources:
+      - path: Resources/ane
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.krw.probe

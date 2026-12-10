@@ -8,7 +8,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)runSafeQueue;
 - (void)runRiskyQueue;
+- (void)runANEQueue;
 - (void)skipRisky;
+- (void)skipANE;
 - (void)runQueue:(NSArray<NSString *> *)names key:(NSString *)key;
 - (void)reset;
 

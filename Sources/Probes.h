@@ -45,6 +45,12 @@ void ProbeInfoLeak(void);
 void ProbeAVE_Open(void);
 void ProbeAVE_Params(void);
 
+void ProbeANE_Load(void);
+void ProbeANE_TextKernel(void);
+void ProbeANE_TextANE(void);
+void ProbeANE_FVMLibKernel(void);
+void ProbeANE_AllKernel(void);
+
 void ProbeIOSurface_Smoke(void);
 void ProbeIOSurface_UAF(void);
 void ProbeIOSurface_Spray(void);

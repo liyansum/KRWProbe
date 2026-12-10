@@ -39,7 +39,9 @@
         [self button:@"Run safe diagnostics" action:@selector(runSafe)],
         [self button:@"Run risky queue (may panic)" action:@selector(runRisky)],
         [self button:@"Resume risky queue" action:@selector(runRisky)],
+        [self button:@"Run ANE HWX probe (may panic)" action:@selector(runANE)],
         [self button:@"Skip next risky probe" action:@selector(skipRisky)],
+        [self button:@"Skip next ANE probe" action:@selector(skipANE)],
         [self button:@"Reset queue state" action:@selector(resetState)],
         [self button:@"Share probe.log" action:@selector(shareLog)],
         [self button:@"Share all logs (zip)" action:@selector(shareAllLogs)],
@@ -122,6 +124,20 @@
     [self presentViewController:alert animated:YES completion:nil];
 }
 
+- (void)runANE {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Run ANE HWX probe?"
+        message:@"Loads a precompiled BEEFFACE ANE model through _ANEModel/_ANEClient. "
+                 "The patched variants target the iOS 27.0.1 AppleH11ANEInterface getMachoSectionInfo bug "
+                 "and may panic. Progress is saved; reopen the app to resume."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Run" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [[ProbeRunner shared] runANEQueue];
+        [self refresh];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)skipRisky {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Skip next risky probe?"
         message:@"Use this after a reboot when a probe keeps repeating or hangs. It only advances the saved index; "
@@ -135,9 +151,21 @@
     [self presentViewController:alert animated:YES completion:nil];
 }
 
+- (void)skipANE {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Skip next ANE probe?"
+        message:@"Advances the saved ANE queue index. Use after a panic/hang if the same ANE probe repeats."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Skip" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [[ProbeRunner shared] skipANE];
+        [self refresh];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)resetState {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset queue state?"
-        message:@"This clears the safe/risky resume indexes. Logs are kept."
+        message:@"This clears the safe/risky/ANE resume indexes. Logs are kept."
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
