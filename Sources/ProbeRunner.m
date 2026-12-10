@@ -28,7 +28,7 @@
 }
 
 - (void)runRiskyQueue {
-    [self runQueue:self.riskyNames key:@"riskyIndex"];
+    [self runQueue:self.riskyNames key:@"riskyIndexV2"];
 }
 
 - (void)runQueue:(NSArray<NSString *> *)names key:(NSString *)key {
@@ -94,7 +94,7 @@
 
 - (void)reset {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    for (NSString *key in @[ @"safeIndex", @"riskyIndex", @"safeIndex.last", @"riskyIndex.last" ]) {
+    for (NSString *key in @[ @"safeIndex", @"riskyIndex", @"riskyIndexV2", @"safeIndex.last", @"riskyIndex.last", @"riskyIndexV2.last" ]) {
         [d removeObjectForKey:key];
     }
     [d synchronize];
@@ -104,9 +104,9 @@
 - (NSString *)status {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     NSInteger s = [d integerForKey:@"safeIndex"];
-    NSInteger r = [d integerForKey:@"riskyIndex"];
+    NSInteger r = [d integerForKey:@"riskyIndexV2"];
     NSString *sl = [d stringForKey:@"safeIndex.last"];
-    NSString *rl = [d stringForKey:@"riskyIndex.last"];
+    NSString *rl = [d stringForKey:@"riskyIndexV2.last"];
     return [NSString stringWithFormat:@"safe=%ld/%lu last=%@  risky=%ld/%lu last=%@",
             (long)s, (unsigned long)self.safeNames.count, sl ?: @"-",
             (long)r, (unsigned long)self.riskyNames.count, rl ?: @"-"];
