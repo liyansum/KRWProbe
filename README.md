@@ -120,6 +120,9 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v0.9 run: `48478224505`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v0.9>
   - Uses the real `IOSurfacePlaneCompressedTile*` private keys; v0.8 only set PlaneOffset/Size.
   - SHA-256: `ae8a833cdc63f07188e6cd407e69b39ff570775dd4f58c13cbfe42c713bceff4`
+- v1.0 run: `48479661920`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.0>
+  - Parallel tracks: Metal `f1oob`, `iogpu_race` (CVE-2026-84495), `vt_encode` (AVE cluster), `infoleak` (CVE-2026-112665).
+  - SHA-256: `0e63ee6059d546d8cff3cb4702a98fde5ff368bef421385990407c8582930a41`
 
 ## Before you run
 

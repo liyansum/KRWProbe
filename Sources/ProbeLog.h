@@ -15,6 +15,7 @@ extern NSString * const ProbeLogDidUpdateNotification;
 - (NSString *)tail:(NSUInteger)lines;
 - (NSString *)logPath;
 - (NSString *)jsonlPath;
+- (NSString *)exportZipWithInfo:(NSString *)info;
 
 @end
 

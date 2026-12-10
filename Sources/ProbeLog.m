@@ -1,4 +1,5 @@
 #import "ProbeLog.h"
+#import "ZipWriter.h"
 #import <unistd.h>
 #import <time.h>
 #import <stdarg.h>
@@ -120,6 +121,29 @@ static void WriteFile(NSString *path, NSString *text) {
         NSArray *slice = [self.lines subarrayWithRange:NSMakeRange(self.lines.count - n, n)];
         return [slice componentsJoinedByString:@"\n"];
     }
+}
+
+- (NSString *)exportZipWithInfo:(NSString *)info {
+    NSString *dir = DocsPath();
+    NSString *infoPath = [dir stringByAppendingPathComponent:@"run-info.txt"];
+    NSString *stamp = Timestamp();
+    NSString *text = [NSString stringWithFormat:@"KRWProbe log bundle\n%@\n%@\n", stamp, info ?: @""];
+    WriteFile(infoPath, text);
+
+    NSString *safe = [stamp stringByReplacingOccurrencesOfString:@":" withString:@"-"];
+    safe = [safe stringByReplacingOccurrencesOfString:@" " withString:@"_"];
+    NSString *zipPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"KRWProbe-logs-%@.zip", safe]];
+
+    BOOL ok = [ZipWriter zipDirectory:dir
+                               toPath:zipPath
+                    includeExtensions:@[ @"log", @"jsonl", @"txt" ]];
+    if (!ok) {
+        [self log:@"export: zip failed for %@", dir];
+        return nil;
+    }
+    [self log:@"export: wrote %@", zipPath];
+    return zipPath;
 }
 
 @end

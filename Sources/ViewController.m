@@ -41,6 +41,7 @@
         [self button:@"Resume risky queue" action:@selector(runRisky)],
         [self button:@"Reset queue state" action:@selector(resetState)],
         [self button:@"Share probe.log" action:@selector(shareLog)],
+        [self button:@"Share all logs (zip)" action:@selector(shareAllLogs)],
     ]];
     buttons.axis = UILayoutConstraintAxisVertical;
     buttons.spacing = 8;
@@ -134,6 +135,29 @@
 
 - (void)shareLog {
     NSURL *url = [NSURL fileURLWithPath:[[ProbeLog shared] logPath]];
+    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[ url ] applicationActivities:nil];
+    vc.popoverPresentationController.sourceView = self.view;
+    vc.popoverPresentationController.sourceRect = self.view.bounds;
+    [self presentViewController:vc animated:YES completion:nil];
+}
+
+- (void)shareAllLogs {
+    UIDevice *dev = [UIDevice currentDevice];
+    NSString *info = [NSString stringWithFormat:
+        @"device=%@ system=%@ %@\nprocess=%@\nstatus=%@\n",
+        dev.model, dev.systemName, dev.systemVersion,
+        NSProcessInfo.processInfo.processName,
+        [[ProbeRunner shared] status]];
+    NSString *zip = [[ProbeLog shared] exportZipWithInfo:info];
+    if (!zip) {
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Export failed"
+            message:@"Could not create the log zip."
+            preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+    NSURL *url = [NSURL fileURLWithPath:zip];
     UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[ url ] applicationActivities:nil];
     vc.popoverPresentationController.sourceView = self.view;
     vc.popoverPresentationController.sourceRect = self.view.bounds;
