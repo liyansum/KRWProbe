@@ -863,6 +863,9 @@ int run_scaler_tile_oob(void) {
 
 // Direct test of the compressed-tile region keys: dataOff + bpr*rows exceeds
 // the surface allocation, while PlaneSize passes the old size check.
+static void alias_fill_rect(void *p, int shape,
+                            uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh);
+
 int run_scaler_compressed_oob(void) {
     if (!load_iosurface() || !load_accelerator()) return -1;
     if (!canaries_init()) {
@@ -914,10 +917,11 @@ int run_scaler_compressed_oob(void) {
                 continue;
             }
 
-            CropU32_8 crop = { 0, 0, 64, 32, 0, 0, 32, 16 };
+            uint8_t crop[72];
+            alias_fill_rect(crop, 0, 64, 32, 64, 32);
             mark_case("compressed_oob", "compressed-tile", (int64_t)cases[ci].dataOff,
                       cases[ci].alloc, cases[ci].bpr, cases[ci].rows);
-            kr = call_transform(acc, src, dst, &crop, &cmd);
+            kr = call_transform(acc, src, dst, crop, &cmd);
             log_case("compressed_oob", "compressed-tile", (int64_t)cases[ci].dataOff,
                      cases[ci].alloc, cases[ci].bpr, cases[ci].rows, kr, cmd);
 
@@ -1261,6 +1265,25 @@ int run_scaler_shape(void) {
 
 typedef struct { IOSurfaceAcceleratorCompletionCallback cb; void *refcon; } Completion16;
 
+static uint32_t surface_sum(IOSurfaceRef s, size_t bytes) {
+    uint32_t a = 0;
+    if (gIOSurfaceLock(s, 0, NULL) != kIOReturnSuccess) return 0;
+    uint32_t *p = (uint32_t *)gIOSurfaceGetBaseAddress(s);
+    if (p) for (size_t i = 0; i < bytes / 4; i++) a = a * 131u + p[i];
+    gIOSurfaceUnlock(s, 0, NULL);
+    return a;
+}
+
+static void dump_tail(IOSurfaceRef s, size_t bytes) {
+    if (gIOSurfaceLock(s, 0, NULL) != kIOReturnSuccess) return;
+    uint32_t *p = (uint32_t *)gIOSurfaceGetBaseAddress(s);
+    if (p && bytes >= 16) {
+        size_t n = bytes / 4;
+        log_both("ovf tail: %08x %08x %08x %08x", p[n-4], p[n-3], p[n-2], p[n-1]);
+    }
+    gIOSurfaceUnlock(s, 0, NULL);
+}
+
 static void dump_words(IOSurfaceRef s, int n) {
     if (gIOSurfaceLock(s, 0, NULL) != kIOReturnSuccess) {
         log_both("sync sample: lock failed");
@@ -1423,8 +1446,10 @@ int run_scaler_overflow(int phase) {
             mark_case("ovf", "plain-bgra", (int64_t)K, 0x4000, 0x100, (uint32_t)(64 * K));
             IOReturn r = call_transform(acc, src, dst, rect, &cmd);
 
-            log_both("ovf: K=%-2d write=%-6d bytes -> kr=0x%x", K, 64 * 64 * 4 * K, r);
+            log_both("ovf: K=%-2d write=%-6d bytes -> kr=0x%x sum=0x%08x",
+                     K, 64 * 64 * 4 * K, r, surface_sum(dst, 64 * 64 * 4));
             dump_words(dst, 4);
+            dump_tail(dst, 64 * 64 * 4);
 
             for (int i = 0; i < nbs; i++) {
                 if (!nb[i]) continue;
