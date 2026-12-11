@@ -1135,21 +1135,24 @@ int run_scaler_shape(void) {
         return -1;
     }
 
-    struct { CGRect src, dst; } *vA = calloc(1, sizeof(*vA));
+    typedef struct { CGRect src, dst; } ShapeCG2;
+    typedef struct { CGRect src, dst; uint32_t flags; } ShapeCG2F;
+
+    ShapeCG2 *vA = (ShapeCG2 *)calloc(1, sizeof(ShapeCG2));
     vA->src = CGRectMake(0, 0, 64, 64);
     vA->dst = CGRectMake(0, 0, 32, 32);
 
-    uint32_t *vB = calloc(8, sizeof(uint32_t));
+    uint32_t *vB = (uint32_t *)calloc(8, sizeof(uint32_t));
     vB[2] = 64; vB[3] = 64; vB[6] = 32; vB[7] = 32;
 
-    int64_t *vC = calloc(8, sizeof(int64_t));
+    int64_t *vC = (int64_t *)calloc(8, sizeof(int64_t));
     vC[2] = 64; vC[3] = 64; vC[6] = 32; vC[7] = 32;
 
-    struct { CGRect src, dst; uint32_t flags; } *vD = calloc(1, sizeof(*vD));
+    ShapeCG2F *vD = (ShapeCG2F *)calloc(1, sizeof(ShapeCG2F));
     vD->src = CGRectMake(0, 0, 64, 64);
     vD->dst = CGRectMake(0, 0, 32, 32);
 
-    uint32_t *vE = calloc(4, sizeof(uint32_t));
+    uint32_t *vE = (uint32_t *)calloc(4, sizeof(uint32_t));
     vE[2] = 32; vE[3] = 32;
 
     struct { const char *name; void *p; size_t sz; } tab[] = {
