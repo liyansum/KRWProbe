@@ -318,16 +318,12 @@ static IOReturn call_transform(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IO
     gCompletionStatus = (IOReturn)0x7FFFFFFF;
 
     NSDictionary *opts = @{};
-    gCompletion.callback = completion_cb;
-    gCompletion.refcon = NULL;
-    gCompletion.refcon2 = NULL;
+    // completion = NULL makes the SPI synchronous. Passing a completion struct
+    // returns 0x0 at submit and then never calls back (measmed on 24A446 for
+    // every rect layout), which made every earlier "kr" meaningless.
     IOReturn kr = gTransform(acc, src, dst, (__bridge CFDictionaryRef)opts, crop,
-                             &gCompletion, NULL, cmd);
-    if (kr != kIOReturnSuccess) return kr;          // rejected at submit
-    long timed_out = dispatch_semaphore_wait(gCompletionSem,
-        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)));
-    if (timed_out) return kIOReturnTimeout;         // 0xE00002D6, no callback
-    return gCompletionStatus;                       // the real result
+                             NULL, NULL, cmd);
+    return kr;
 }
 
 static IOReturn call_transform_safe(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IOSurfaceRef dst,
@@ -1039,8 +1035,8 @@ int run_scaler_iova_alias(int phase) {
     // so rows > 256 pushes the write past the allocation.
     static const uint32_t rows_tab[] = { 8, 16, 32, 64, 128, 224, 256, 257,
                                          272, 320, 384, 512, 768, 1024 };
-    const uint32_t bpr = 0x40;
-    const uint32_t alloc = 0x4000;
+    const uint32_t bpr = 0x100;          // 64 px * 4 bytes: a real BGRA row
+    const uint32_t alloc = 0x4000;       // one DART page
     int shape = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"scalerShapeWinner"];
     uint32_t cmd = 0;
     int hits = 0;
@@ -1054,7 +1050,7 @@ int run_scaler_iova_alias(int phase) {
             IOSurfaceRef src = NULL, dst = NULL;
             IOSurfaceRef nb[ALIAS_NEIGHBORS] = { NULL };
 
-            src = make_surface(64, 64, 'BGRA', 64 * 64 * 4, nil, nil);
+            src = make_surface(64, 512, 'BGRA', 64 * 512 * 4, nil, nil);
             if (!src) { log_both("alias: src fail rows=%u", rows); continue; }
 
             // Phase 0: neighbours first, victim last. Phase 1: victim first.
@@ -1063,8 +1059,9 @@ int run_scaler_iova_alias(int phase) {
                     nb[i] = make_surface(ALIAS_DIM, ALIAS_DIM, 'BGRA', ALIAS_BYTES, nil, nil);
                     if (!nb[i]) break;
                     uint32_t warm = 0;
-                    CropU32_8 warm_crop = { 0, 0, 64, 64, 0, 0, 64, 64 };
-                    (void)call_transform(acc, src, nb[i], &warm_crop, &warm);
+                    uint8_t warm_rect[72];
+                    alias_fill_rect(warm_rect, shape, 64, 64, 64, 64);
+                    (void)call_transform(acc, src, nb[i], warm_rect, &warm);
                 }
             }
 
@@ -1078,8 +1075,9 @@ int run_scaler_iova_alias(int phase) {
                     nb[i] = make_surface(ALIAS_DIM, ALIAS_DIM, 'BGRA', ALIAS_BYTES, nil, nil);
                     if (!nb[i]) break;
                     uint32_t warm = 0;
-                    CropU32_8 warm_crop = { 0, 0, 64, 64, 0, 0, 64, 64 };
-                    (void)call_transform(acc, src, nb[i], &warm_crop, &warm);
+                    uint8_t warm_rect[72];
+                    alias_fill_rect(warm_rect, shape, 64, 64, 64, 64);
+                    (void)call_transform(acc, src, nb[i], warm_rect, &warm);
                 }
             }
 
@@ -1094,7 +1092,7 @@ int run_scaler_iova_alias(int phase) {
             if (dst) {
                 uint32_t ccmd = 0;
                 uint8_t control[72];
-                alias_fill_rect(control, shape, 64, 8, 32, 8);
+                alias_fill_rect(control, shape, 64, 8, 64, 8);
                 IOReturn ckr = call_transform(acc, src, dst, control, &ccmd);
                 int dirty = 0;
                 for (int i = 0; i < ALIAS_NEIGHBORS; i++) {
@@ -1119,7 +1117,7 @@ int run_scaler_iova_alias(int phase) {
 
                 mark_case(phase ? "alias_p1" : "alias_p0", "tiled-plane", 0, alloc, bpr, rows);
                 uint8_t crop[72];
-                alias_fill_rect(crop, shape, 64, rows, 32, 16);
+                alias_fill_rect(crop, shape, 64, rows, 64, rows);
                 kr = call_transform(acc, src, dst, crop, &cmd);
                 probes++;
 
@@ -1263,6 +1261,19 @@ int run_scaler_shape(void) {
 
 typedef struct { IOSurfaceAcceleratorCompletionCallback cb; void *refcon; } Completion16;
 
+static void dump_words(IOSurfaceRef s, int n) {
+    if (gIOSurfaceLock(s, 0, NULL) != kIOReturnSuccess) {
+        log_both("sync sample: lock failed");
+        return;
+    }
+    uint32_t *p = (uint32_t *)gIOSurfaceGetBaseAddress(s);
+    if (p && n >= 4)
+        log_both("sync sample: %08x %08x %08x %08x", p[0], p[1], p[2], p[3]);
+    else if (p)
+        log_both("sync sample: %08x", p[0]);
+    gIOSurfaceUnlock(s, 0, NULL);
+}
+
 static IOReturn call_transform_raw(IOSurfaceAcceleratorRef acc, IOSurfaceRef src,
                                    IOSurfaceRef dst, void *crop, void *completion,
                                    uint32_t *cmd) {
@@ -1320,19 +1331,25 @@ int run_scaler_sync(void) {
     int winner = -1;
     for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
         fill_surface_pattern(dst, 0xCCCCCCCCu, 32 * 32 * 4);
-        uint32_t cmd = 0;
         size_t off = 0;
+        int control = scan_surface_pattern(dst, 0xCCCCCCCCu, 32 * 32 * 4, &off);
+        uint32_t cmd = 0;
         mark_case("sync", tab[i].name, (int64_t)i, 0, 0, 0);
         IOReturn r = call_transform_raw(acc, src, dst, tab[i].rect, tab[i].comp, &cmd);
         int changed = scan_surface_pattern(dst, 0xCCCCCCCCu, 32 * 32 * 4, &off);
-        log_both("sync: %-18s -> kr=0x%x changed=%d first=0x%zx%s",
-                 tab[i].name, r, changed, off,
-                 changed > 0 ? "  <== TRANSFORMED" : "");
-        if (changed > 0 && winner < 0) winner = (int)i;
+        log_both("sync: %-18s -> kr=0x%x control=%d changed=%d first=0x%zx%s",
+                 tab[i].name, r, control, changed, off,
+                 changed > 0 && control == 0 ? "  <== TRANSFORMED" : "");
+        dump_words(dst, 4);
+        if (changed > 0 && control == 0 && winner < 0) winner = (int)i;
     }
 
     log_both("sync: winner=%d (%s)", winner,
              winner >= 0 ? tab[winner].name : "none — transform never ran");
+    if (winner >= 0) {
+        [[NSUserDefaults standardUserDefaults] setInteger:0 forKey:@"scalerShapeWinner"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    }
 
     CFRelease(src);
     CFRelease(dst);
