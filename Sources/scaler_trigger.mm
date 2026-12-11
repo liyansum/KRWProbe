@@ -1542,7 +1542,7 @@ int run_scaler_tile_extent(void) {
                 @"IOSurfacePlaneCompressedTileWidth": @16,
                 @"IOSurfacePlaneCompressedTileHeight": @16,
                 @"IOSurfacePlaneWidthInCompressedTiles": @4,
-                @"IOSurfacePlaneHeightInCompressedTiles": @(uint32_t)(stride / 0x100),
+                @"IOSurfacePlaneHeightInCompressedTiles": @((uint32_t)(stride / 0x100)),
                 @"IOSurfacePlaneCompressionType": @"kIOSurfaceCompressionTypeInterchange",
             };
             IOSurfaceRef dst = make_surface(64, 32, 'BGRA', alloc,
