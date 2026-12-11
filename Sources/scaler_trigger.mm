@@ -55,8 +55,11 @@ typedef struct {
 static dispatch_semaphore_t gCompletionSem = NULL;
 static IOSurfaceAcceleratorCompletion gCompletion;
 
+static volatile IOReturn gCompletionStatus = kIOReturnSuccess;
+
 static void completion_cb(void *refcon, IOReturn status, void *refcon2) {
-    (void)refcon; (void)status; (void)refcon2;
+    (void)refcon; (void)refcon2;
+    gCompletionStatus = status;
     if (gCompletionSem) dispatch_semaphore_signal(gCompletionSem);
 }
 
@@ -309,21 +312,22 @@ static int scan_surface_pattern(IOSurfaceRef s, uint32_t pattern, size_t bytes, 
 static IOReturn call_transform(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IOSurfaceRef dst,
                                void *crop, uint32_t *cmd) {
     if (!gCompletionSem) gCompletionSem = dispatch_semaphore_create(0);
+    // Drain any signal left over by a previous call whose wait timed out, then
+    // arm a sentinel: the callback overwrites it with the real transform status.
+    while (dispatch_semaphore_wait(gCompletionSem, DISPATCH_TIME_NOW) == 0) {}
+    gCompletionStatus = (IOReturn)0x7FFFFFFF;
+
     NSDictionary *opts = @{};
     gCompletion.callback = completion_cb;
     gCompletion.refcon = NULL;
     gCompletion.refcon2 = NULL;
     IOReturn kr = gTransform(acc, src, dst, (__bridge CFDictionaryRef)opts, crop,
                              &gCompletion, NULL, cmd);
-    if (kr == kIOReturnSuccess) {
-        long timed_out = dispatch_semaphore_wait(gCompletionSem,
-            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
-        if (timed_out) {
-            fprintf(stderr, "[warn] completion wait timed out\n");
-            fflush(stderr);
-        }
-    }
-    return kr;
+    if (kr != kIOReturnSuccess) return kr;          // rejected at submit
+    long timed_out = dispatch_semaphore_wait(gCompletionSem,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)));
+    if (timed_out) return kIOReturnTimeout;         // 0xE00002D6, no callback
+    return gCompletionStatus;                       // the real result
 }
 
 static IOReturn call_transform_safe(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IOSurfaceRef dst,
@@ -999,6 +1003,28 @@ static BOOL alias_write_hit(int phase, uint32_t rows, uint32_t bpr, uint32_t all
     return YES;
 }
 
+
+// The rect layout is private. run_scaler_shape() finds which one the driver
+// actually completes (not merely accepts) and stores the index; everything that
+// builds a rect goes through here so a shape change is a one-line change.
+typedef struct { CGRect s, d; } AliasCGRect2;
+
+static void alias_fill_rect(void *p, int shape,
+                            uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh) {
+    memset(p, 0, 72);
+    if (shape == 0) {
+        AliasCGRect2 *r = (AliasCGRect2 *)p;
+        r->s = CGRectMake(0, 0, sw, sh);
+        r->d = CGRectMake(0, 0, dw, dh);
+    } else if (shape == 2 || shape == 3) {
+        int64_t *v = (int64_t *)p;
+        v[2] = sw; v[3] = sh; v[6] = dw; v[7] = dh;
+    } else {
+        uint32_t *v = (uint32_t *)p;
+        v[2] = sw; v[3] = sh; v[6] = dw; v[7] = dh;
+    }
+}
+
 int run_scaler_iova_alias(int phase) {
     if (!load_iosurface() || !load_accelerator()) return -1;
 
@@ -1015,6 +1041,7 @@ int run_scaler_iova_alias(int phase) {
                                          272, 320, 384, 512, 768, 1024 };
     const uint32_t bpr = 0x40;
     const uint32_t alloc = 0x4000;
+    int shape = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"scalerShapeWinner"];
     uint32_t cmd = 0;
     int hits = 0;
     int probes = 0;
@@ -1035,7 +1062,6 @@ int run_scaler_iova_alias(int phase) {
                 for (int i = 0; i < ALIAS_NEIGHBORS; i++) {
                     nb[i] = make_surface(ALIAS_DIM, ALIAS_DIM, 'BGRA', ALIAS_BYTES, nil, nil);
                     if (!nb[i]) break;
-                    fill_surface_pattern(nb[i], ALIAS_NEIGH_PAT + (uint32_t)i, ALIAS_BYTES);
                     uint32_t warm = 0;
                     CropU32_8 warm_crop = { 0, 0, 64, 64, 0, 0, 64, 64 };
                     (void)call_transform(acc, src, nb[i], &warm_crop, &warm);
@@ -1051,10 +1077,40 @@ int run_scaler_iova_alias(int phase) {
                 for (int i = 0; i < ALIAS_NEIGHBORS; i++) {
                     nb[i] = make_surface(ALIAS_DIM, ALIAS_DIM, 'BGRA', ALIAS_BYTES, nil, nil);
                     if (!nb[i]) break;
-                    fill_surface_pattern(nb[i], ALIAS_NEIGH_PAT + (uint32_t)i, ALIAS_BYTES);
                     uint32_t warm = 0;
                     CropU32_8 warm_crop = { 0, 0, 64, 64, 0, 0, 64, 64 };
                     (void)call_transform(acc, src, nb[i], &warm_crop, &warm);
+                }
+            }
+
+            // The warm-up transform rewrites each neighbour with the (unfilled)
+            // source, so the canary has to be laid down afterwards.
+            for (int i = 0; i < ALIAS_NEIGHBORS; i++)
+                if (nb[i]) fill_surface_pattern(nb[i], ALIAS_NEIGH_PAT + (uint32_t)i, ALIAS_BYTES);
+
+            // Control: one in-bounds transform must not touch a single neighbour
+            // word. If it does, the canary scheme is broken and any later "hit"
+            // is an artifact.
+            if (dst) {
+                uint32_t ccmd = 0;
+                uint8_t control[72];
+                alias_fill_rect(control, shape, 64, 8, 32, 8);
+                IOReturn ckr = call_transform(acc, src, dst, control, &ccmd);
+                int dirty = 0;
+                for (int i = 0; i < ALIAS_NEIGHBORS; i++) {
+                    if (!nb[i]) continue;
+                    size_t o = 0; uint32_t v = 0;
+                    if (alias_first_mismatch(nb[i], ALIAS_NEIGH_PAT + (uint32_t)i,
+                                             ALIAS_BYTES, &o, &v)) dirty++;
+                }
+                if (dirty) {
+                    log_both("alias: CONTROL FAILED rows=%u kr=0x%x dirty=%d — canary invalid, abort",
+                             rows, ckr, dirty);
+                    for (int i = 0; i < ALIAS_NEIGHBORS; i++) if (nb[i]) CFRelease(nb[i]);
+                    CFRelease(src);
+                    if (dst) CFRelease(dst);
+                    CFRelease(acc);
+                    return -1;
                 }
             }
 
@@ -1062,8 +1118,9 @@ int run_scaler_iova_alias(int phase) {
                 fill_surface_pattern(dst, ALIAS_VICTIM_FILL, (size_t)alloc);
 
                 mark_case(phase ? "alias_p1" : "alias_p0", "tiled-plane", 0, alloc, bpr, rows);
-                CropU32_8 crop = { 0, 0, 64, rows, 0, 0, 32, 16 };
-                kr = call_transform(acc, src, dst, &crop, &cmd);
+                uint8_t crop[72];
+                alias_fill_rect(crop, shape, 64, rows, 32, 16);
+                kr = call_transform(acc, src, dst, crop, &cmd);
                 probes++;
 
                 int hit = 0;
@@ -1177,6 +1234,10 @@ int run_scaler_shape(void) {
 
     log_both("shape: winner=%d (%s)", winner,
              winner >= 0 ? tab[winner].name : "none");
+    if (winner >= 0) {
+        [[NSUserDefaults standardUserDefaults] setInteger:winner forKey:@"scalerShapeWinner"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    }
 
     free(vA); free(vB); free(vC); free(vD); free(vE);
     CFRelease(src);

@@ -303,38 +303,53 @@ void ProbeGPUPurgeEvict(void) {
         [rs requestResidency];
         [[ProbeLog shared] log:@"gpu_purge_evict: %lu members resident", (unsigned long)rs.allocationCount];
 
-        int survived = 0, zeroed = 0, foreign = 0, nullMap = 0;
+        int survived = 0, zeroed = 0, foreign = 0, nullMap = 0, threw = 0;
         for (NSUInteger i = 0; i < bufs.count; i++) {
             @autoreleasepool {
                 id<MTLBuffer> b = bufs[i];
                 uint8_t want = (uint8_t)(0xA0 + i);
 
-                MTLPurgeableState prev = [b setPurgeableState:MTLPurgeableStateEmpty];
-                [rs removeAllocation:b];
-                [rs commit];
-                [rs addAllocation:b];
-                [rs requestResidency];
-                [b setPurgeableState:MTLPurgeableStateNonVolatile];
-                [rs commit];
+                // Progress record before the call that killed the app last run,
+                // so a crash still leaves the parameter behind.
+                gpu_write_result(@{ @"probe": @"gpu_purge_evict", @"status": @"progress",
+                                    @"member": @(i), @"step": @"purge-empty",
+                                    @"count": @(bufs.count) });
+                @try {
+                    [b setPurgeableState:MTLPurgeableStateEmpty];
+                    [rs commit];
+                    [b setPurgeableState:MTLPurgeableStateNonVolatile];
+                    [rs commit];
+                    [rs requestResidency];
 
-                uint8_t *p = (uint8_t *)b.contents;
-                if (!p) {
-                    nullMap++;
-                } else if (p[0] == want && p[chunk - 1] == want) {
-                    survived++;
-                } else if (p[0] == 0 && p[chunk - 1] == 0) {
-                    zeroed++;
-                } else {
-                    foreign++;
-                    [[ProbeLog shared] log:@"gpu_purge_evict: member %lu foreign head=0x%02x tail=0x%02x prev=%lu",
-                        (unsigned long)i, p[0], p[chunk - 1], (unsigned long)prev];
+                    uint8_t *p = (uint8_t *)b.contents;
+                    if (!p) {
+                        nullMap++;
+                    } else if (p[0] == want && p[chunk - 1] == want) {
+                        survived++;
+                    } else if (p[0] == 0 && p[chunk - 1] == 0) {
+                        zeroed++;
+                    } else {
+                        foreign++;
+                        [[ProbeLog shared] log:@"gpu_purge_evict: member %lu foreign head=0x%02x tail=0x%02x",
+                            (unsigned long)i, p[0], p[chunk - 1]];
+                        gpu_write_result(@{ @"probe": @"gpu_purge_evict", @"status": @"hit",
+                                            @"member": @(i),
+                                            @"head": @(p[0]), @"tail": @(p[chunk - 1]) });
+                    }
+                    [rs endResidency];
+                } @catch (NSException *e) {
+                    threw++;
+                    [[ProbeLog shared] log:@"gpu_purge_evict: member %lu exception: %@",
+                        (unsigned long)i, e.reason];
+                    gpu_write_result(@{ @"probe": @"gpu_purge_evict", @"status": @"exception",
+                                        @"member": @(i),
+                                        @"reason": e.reason ?: @"unknown" });
                 }
-                [rs endResidency];
             }
         }
 
-        [[ProbeLog shared] log:@"gpu_purge_evict: survived=%d zeroed=%d foreign=%d null=%d",
-            survived, zeroed, foreign, nullMap];
+        [[ProbeLog shared] log:@"gpu_purge_evict: survived=%d zeroed=%d foreign=%d null=%d threw=%d",
+            survived, zeroed, foreign, nullMap, threw];
         gpu_write_result(@{ @"probe": @"gpu_purge_evict",
                             @"status": foreign ? @"hit" : @"no-hit",
                             @"members": @(bufs.count),
