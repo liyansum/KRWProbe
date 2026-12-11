@@ -1245,3 +1245,97 @@ int run_scaler_shape(void) {
     CFRelease(acc);
     return winner;
 }
+
+// ---------------------------------------------------------------------------
+// run_scaler_sync — does the transform actually run?
+//
+// Every async call returns kIOReturnTimeout (0xE00002D6): the driver accepts
+// the submission and never invokes the completion callback, for any rect
+// layout. Either the completion struct is wrong or the SPI is synchronous and
+// the callback is optional.
+//
+// Ground truth is not the return code, it is the destination surface: fill dst
+// with 0xCC, run the transform, count changed words. A working transform
+// repaints it. Variants tried, first repaint wins:
+//   0 sync (completion = NULL)   1 completion 24B   2 completion 16B
+//   3 sync with the u32x8 rect   4 sync with a NULL rect
+// ---------------------------------------------------------------------------
+
+typedef struct { IOSurfaceAcceleratorCompletionCallback cb; void *refcon; } Completion16;
+
+static IOReturn call_transform_raw(IOSurfaceAcceleratorRef acc, IOSurfaceRef src,
+                                   IOSurfaceRef dst, void *crop, void *completion,
+                                   uint32_t *cmd) {
+    NSDictionary *opts = @{};
+    IOReturn kr = gTransform(acc, src, dst, (__bridge CFDictionaryRef)opts, crop,
+                             completion, NULL, cmd);
+    if (kr != kIOReturnSuccess) return kr;
+    if (!completion) return kr;              // synchronous: kr is the answer
+    if (!gCompletionSem) gCompletionSem = dispatch_semaphore_create(0);
+    while (dispatch_semaphore_wait(gCompletionSem, DISPATCH_TIME_NOW) == 0) {}
+    gCompletionStatus = (IOReturn)0x7FFFFFFF;
+    long timed_out = dispatch_semaphore_wait(gCompletionSem,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)));
+    if (timed_out) return kIOReturnTimeout;
+    return gCompletionStatus;
+}
+
+int run_scaler_sync(void) {
+    if (!load_iosurface() || !load_accelerator()) return -1;
+
+    IOSurfaceAcceleratorRef acc = NULL;
+    IOReturn kr = gCreate(kCFAllocatorDefault, NULL, &acc);
+    if (kr != kIOReturnSuccess || !acc) {
+        log_both("sync: accelerator create fail kr=0x%x", kr);
+        return -1;
+    }
+
+    IOSurfaceRef src = make_surface(64, 64, 'BGRA', 64 * 64 * 4, nil, nil);
+    IOSurfaceRef dst = make_surface(32, 32, 'BGRA', 32 * 32 * 4, nil, nil);
+    if (!src || !dst) {
+        log_both("sync: surface create failed");
+        if (src) CFRelease(src);
+        if (dst) CFRelease(dst);
+        CFRelease(acc);
+        return -1;
+    }
+    fill_surface_pattern(src, 0xABABABABu, 64 * 64 * 4);
+
+    uint8_t cg[72], u32v[72];
+    alias_fill_rect(cg, 0, 64, 64, 32, 32);
+    alias_fill_rect(u32v, 1, 64, 64, 32, 32);
+
+    Completion16 c16;
+    c16.cb = completion_cb;
+    c16.refcon = NULL;
+
+    struct { const char *name; void *rect; void *comp; } tab[] = {
+        { "sync-null-cgrect",  cg,    NULL },
+        { "async-24B-cgrect",  cg,    &gCompletion },
+        { "async-16B-cgrect",  cg,    &c16 },
+        { "sync-null-u32x8",   u32v,  NULL },
+        { "sync-null-norect",  NULL,  NULL },
+    };
+
+    int winner = -1;
+    for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
+        fill_surface_pattern(dst, 0xCCCCCCCCu, 32 * 32 * 4);
+        uint32_t cmd = 0;
+        size_t off = 0;
+        mark_case("sync", tab[i].name, (int64_t)i, 0, 0, 0);
+        IOReturn r = call_transform_raw(acc, src, dst, tab[i].rect, tab[i].comp, &cmd);
+        int changed = scan_surface_pattern(dst, 0xCCCCCCCCu, 32 * 32 * 4, &off);
+        log_both("sync: %-18s -> kr=0x%x changed=%d first=0x%zx%s",
+                 tab[i].name, r, changed, off,
+                 changed > 0 ? "  <== TRANSFORMED" : "");
+        if (changed > 0 && winner < 0) winner = (int)i;
+    }
+
+    log_both("sync: winner=%d (%s)", winner,
+             winner >= 0 ? tab[winner].name : "none — transform never ran");
+
+    CFRelease(src);
+    CFRelease(dst);
+    CFRelease(acc);
+    return winner;
+}

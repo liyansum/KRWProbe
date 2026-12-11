@@ -26,6 +26,9 @@ int run_scaler_iova_alias(int phase);
 // Try each plausible transform-rect layout; returns the winning index or -1.
 int run_scaler_shape(void);
 
+// Returns the index of the variant that actually repainted dst, or -1.
+int run_scaler_sync(void);
+
 #ifdef __cplusplus
 }
 #endif

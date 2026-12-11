@@ -78,3 +78,9 @@ void ProbeScaler_Shape(void) {
     int w = run_scaler_shape();
     [[ProbeLog shared] log:@"scaler shape: winner=%d", w];
 }
+
+void ProbeScaler_Sync(void) {
+    [[ProbeLog shared] log:@"scaler sync: does the transform repaint dst at all?"];
+    int w = run_scaler_sync();
+    [[ProbeLog shared] log:@"scaler sync: winner=%d", w];
+}

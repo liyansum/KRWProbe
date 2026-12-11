@@ -76,6 +76,7 @@ void ProbeScaler_Repro(void);
 void ProbeScaler_Crop(void);
 void ProbeScaler_OOB(void);
 void ProbeScaler_Compressed(void);
+void ProbeScaler_Sync(void);
 void ProbeScaler_Shape(void);
 void ProbeScaler_AliasA(void);
 void ProbeScaler_AliasB(void);

@@ -129,19 +129,41 @@ void ProbeReach(void) {
     [[ProbeLog shared] log:@"reach: summary found=%d opened=%d unsupported-type=%d",
         found, opened, typeWrong];
 
-    NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-    if (docs.count) {
-        NSString *path = [docs[0] stringByAppendingPathComponent:@"reach.json"];
-        NSError *err = nil;
-        NSData *json = [NSJSONSerialization dataWithJSONObject:out
-                                                       options:NSJSONWritingPrettyPrinted
-                                                         error:&err];
-        if (json) {
-            BOOL ok = [json writeToFile:path atomically:YES];
-            [[ProbeLog shared] log:@"reach: json=%lu bytes write=%@ path=%@",
-                (unsigned long)json.length, ok ? @"ok" : @"FAILED", path];
-        } else {
-            [[ProbeLog shared] log:@"reach: json serialization failed: %@", err.localizedDescription];
+    // Hand-rolled JSON. NSJSONSerialization raised and killed the process at
+    // this exact point on 27.0.1 (the log stops right after the summary line),
+    // and a probe harness cannot afford an exception in its reporting path.
+    NSMutableString *js = [NSMutableString stringWithString:@"[\n"];
+    for (NSUInteger k = 0; k < out.count; k++) {
+        NSDictionary *o = out[k];
+        NSMutableString *types = [NSMutableString string];
+        NSDictionary *byType = o[@"types"];
+        NSArray *keys = [[byType allKeys] sortedArrayUsingSelector:@selector(compare:)];
+        for (NSUInteger j = 0; j < keys.count; j++) {
+            [types appendFormat:@"%@\"%@\":%@%@", j ? @"," : @"", keys[j], byType[keys[j]]];
         }
+        [js appendFormat:@"  {\"service\":\"%@\",\"owner\":\"%@\",\"found\":%@,"
+                          "\"open\":%@,\"type\":%@,\"types\":{%@}}%@\n",
+            o[@"service"], o[@"owner"], o[@"found"], o[@"open"], o[@"type"], types,
+            (k + 1 < out.count) ? @"," : @""];
+    }
+    [js appendString:@"]\n"];
+    [[ProbeLog shared] log:@"reach: json %lu bytes", (unsigned long)js.length];
+
+    NSString *path = nil;
+    @try {
+        NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
+                                                            NSUserDomainMask, YES);
+        if (docs.count) path = [docs[0] stringByAppendingPathComponent:@"reach.json"];
+        if (path) {
+            NSError *werr = nil;
+            BOOL ok = [js writeToFile:path atomically:YES
+                             encoding:NSUTF8StringEncoding error:&werr];
+            [[ProbeLog shared] log:@"reach: write=%@ path=%@ err=%@",
+                ok ? @"ok" : @"FAILED", path, werr.localizedDescription ?: @"-"];
+        } else {
+            [[ProbeLog shared] log:@"reach: no Documents dir"];
+        }
+    } @catch (NSException *e) {
+        [[ProbeLog shared] log:@"reach: write exception %@", e.reason];
     }
 }
