@@ -29,6 +29,9 @@ int run_scaler_shape(void);
 // Returns the index of the variant that actually repainted dst, or -1.
 int run_scaler_sync(void);
 
+// Oversized dst rect against a legal surface; returns neighbour hits.
+int run_scaler_overflow(int phase);
+
 #ifdef __cplusplus
 }
 #endif

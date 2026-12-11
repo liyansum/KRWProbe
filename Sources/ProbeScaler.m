@@ -84,3 +84,9 @@ void ProbeScaler_Sync(void) {
     int w = run_scaler_sync();
     [[ProbeLog shared] log:@"scaler sync: winner=%d", w];
 }
+
+void ProbeScaler_OvfA(void) {
+    [[ProbeLog shared] log:@"scaler ovf A: dst rect taller than the surface"];
+    int h = run_scaler_overflow(0);
+    [[ProbeLog shared] log:@"scaler ovf A: hits=%d", h];
+}

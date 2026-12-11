@@ -21,7 +21,7 @@
 
 - (NSArray<NSString *> *)riskyNames {
     return @[ @"avd_decode", @"iosurface_uaf", @"f1oob", @"iogpu_race",
-              @"gpu_pressure", @"gpu_uaf_churn", @"gpu_purge_evict", @"scaler_sync",
+              @"gpu_pressure", @"gpu_uaf_churn", @"gpu_purge_evict", @"scaler_sync", @"scaler_ovf_a",
               @"scaler_shape", @"scaler_alias_a", @"scaler_alias_b",
               @"vt_ps11_1080_10_check", @"vt_ps11_1080_21_check" ];
 }
@@ -36,7 +36,7 @@
 }
 
 - (void)runRiskyQueue {
-    [self runQueue:self.riskyNames key:@"riskyIndexV22"];
+    [self runQueue:self.riskyNames key:@"riskyIndexV23"];
 }
 
 - (void)runANEQueue {
@@ -45,12 +45,12 @@
 
 - (void)skipRisky {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    NSInteger i = [d integerForKey:@"riskyIndexV22"];
+    NSInteger i = [d integerForKey:@"riskyIndexV23"];
     NSInteger n = (NSInteger)self.riskyNames.count;
     if (i < 0) i = 0;
     if (i < n) i++;
-    [d setInteger:i forKey:@"riskyIndexV22"];
-    [d removeObjectForKey:@"riskyIndexV22.last"];
+    [d setInteger:i forKey:@"riskyIndexV23"];
+    [d removeObjectForKey:@"riskyIndexV23.last"];
     [d synchronize];
     [[ProbeLog shared] log:@"skip: risky queue -> %ld/%lu", (long)i, (unsigned long)n];
 }
@@ -182,6 +182,7 @@ static NSString *QueueStamp(void) {
     if ([name isEqualToString:@"gpu_uaf_churn"])       { ProbeGPUUAFChurn(); return; }
     if ([name isEqualToString:@"gpu_purge_evict"])     { ProbeGPUPurgeEvict(); return; }
     if ([name isEqualToString:@"scaler_sync"])         { ProbeScaler_Sync(); return; }
+    if ([name isEqualToString:@"scaler_ovf_a"])         { ProbeScaler_OvfA(); return; }
     if ([name isEqualToString:@"scaler_shape"])        { ProbeScaler_Shape(); return; }
     if ([name isEqualToString:@"metal_env"])           { ProbeMetal_Env(); return; }
     if ([name isEqualToString:@"f1oob"])               { ProbeF1OOB(); return; }
@@ -249,7 +250,7 @@ static NSString *QueueStamp(void) {
 
 - (void)reset {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    for (NSString *key in @[ @"safeIndex", @"safeIndexV3", @"safeIndexV4", @"safeIndexV5", @"safeIndexV6", @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"riskyIndexV12", @"riskyIndexV13", @"riskyIndexV14", @"riskyIndexV15", @"riskyIndexV16", @"riskyIndexV17", @"riskyIndexV22", @"safeIndex.last", @"safeIndexV3.last", @"safeIndexV4.last", @"safeIndexV5.last", @"safeIndexV6.last", @"riskyIndex.last", @"riskyIndexV9.last", @"riskyIndexV10.last", @"riskyIndexV11.last", @"riskyIndexV12.last", @"riskyIndexV13.last", @"riskyIndexV14.last", @"riskyIndexV15.last", @"riskyIndexV16.last", @"riskyIndexV17.last", @"riskyIndexV22.last", @"aneIndexV1", @"aneIndexV1.last", @"aneLoadOK" ]) {
+    for (NSString *key in @[ @"safeIndex", @"safeIndexV3", @"safeIndexV4", @"safeIndexV5", @"safeIndexV6", @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"riskyIndexV12", @"riskyIndexV13", @"riskyIndexV14", @"riskyIndexV15", @"riskyIndexV16", @"riskyIndexV17", @"riskyIndexV23", @"safeIndex.last", @"safeIndexV3.last", @"safeIndexV4.last", @"safeIndexV5.last", @"safeIndexV6.last", @"riskyIndex.last", @"riskyIndexV9.last", @"riskyIndexV10.last", @"riskyIndexV11.last", @"riskyIndexV12.last", @"riskyIndexV13.last", @"riskyIndexV14.last", @"riskyIndexV15.last", @"riskyIndexV16.last", @"riskyIndexV17.last", @"riskyIndexV23.last", @"aneIndexV1", @"aneIndexV1.last", @"aneLoadOK" ]) {
         [d removeObjectForKey:key];
     }
     [d synchronize];
@@ -261,9 +262,9 @@ static NSString *QueueStamp(void) {
 - (NSString *)status {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     NSInteger s = [d integerForKey:@"safeIndexV6"];
-    NSInteger r = [d integerForKey:@"riskyIndexV22"];
+    NSInteger r = [d integerForKey:@"riskyIndexV23"];
     NSString *sl = [d stringForKey:@"safeIndexV6.last"];
-    NSString *rl = [d stringForKey:@"riskyIndexV22.last"];
+    NSString *rl = [d stringForKey:@"riskyIndexV23.last"];
     NSInteger a = [d integerForKey:@"aneIndexV1"];
     NSString *al = [d stringForKey:@"aneIndexV1.last"];
     return [NSString stringWithFormat:@"safe=%ld/%lu last=%@  risky=%ld/%lu last=%@  ane=%ld/%lu last=%@",
