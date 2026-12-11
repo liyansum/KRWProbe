@@ -30,15 +30,16 @@ typedef struct {
 
 static const ReachEntry kReach[] = {
     { "IOSurfaceRoot",                      "com.apple.iokit.IOSurface",              "sandbox allowlist, historically open" },
-    { "IOSurfaceAccelerator",               "com.apple.driver.AppleM2ScalerCSCDriver", "proven open on 27.0.1" },
+    { "IOSurfaceAccelerator",               "com.apple.driver.AppleM2ScalerCSCDriver", "absent on 27.0.1; scaler reached via driver node" },
     { "AppleM2ScalerCSCDriver",             "com.apple.driver.AppleM2ScalerCSCDriver", "driver node itself" },
-    { "AGXAcceleratorG15P",                 "com.apple.AGXG15P",                       "Metal render device" },
+    { "AGXAccelerator",                    "com.apple.AGXG15P",                       "Metal render device (env: class AGXAcceleratorG15P_B0)" },
     { "IOGPUDevice",                        "com.apple.iokit.IOGPUFamily",             "Metal 3 residency sets" },
     { "AppleJPEGDriver",                    "com.apple.driver.AppleJPEGDriver",        "0 entitlement strings static" },
     { "AppleProResHW",                      "com.apple.driver.AppleProResHW",          "entitlement-gated static" },
     { "VideoProcessing",                    "com.apple.driver.VideoProcessing",        "0 entitlement strings static" },
     { "AppleAVE2Driver",                    "com.apple.driver.AppleAVE2",              "observed NotPermitted" },
     { "AppleH11ANEInterface",               "com.apple.driver.AppleH11ANEInterface",   "4 ane entitlements static" },
+    { "H11ANEIn",                           "com.apple.driver.AppleH11ANEInterface",   "alternate ANE node name" },
     { "AppleAVD",                           "com.apple.driver.AppleAVD",               "0 entitlement strings static" },
     { "AppleH13CameraInterface",            "com.apple.driver.AppleH13CameraInterface","camera path" },
     { "AppleMultitouchDriver",              "com.apple.driver.AppleMultitouchDriver",  "HID path" },
@@ -66,7 +67,7 @@ void ProbeReach(void) {
 
             if (!svc) {
                 [[ProbeLog shared] log:@"reach: %-28s absent", kReach[i].service];
-                [out addObject:@{ @"service": @(kReach[i].service), @"found": @0,
+                [out addObject:@{ @"service": [NSString stringWithUTF8String:kReach[i].service], @"found": @0,
                                   @"open": @0, @"kr": @0, @"kr_hex": @"0x0" }];
                 continue;
             }
@@ -89,11 +90,12 @@ void ProbeReach(void) {
                 kr == kIOReturnNotPermitted ? "not-permitted" :
                 kr == kIOReturnNoMemory ? "no-memory" :
                 kr == kIOReturnUnsupported ? "unsupported" :
-                kr == kIOReturnBadArgument ? "bad-argument" : "other",
+                kr == kIOReturnBadArgument ? "bad-argument" :
+                kr == (kern_return_t)0xE00002C1 ? "not-privileged" : "other",
                 kReach[i].note];
 
-            [out addObject:@{ @"service": @(kReach[i].service),
-                              @"owner": @(kReach[i].owner),
+            [out addObject:@{ @"service": [NSString stringWithUTF8String:kReach[i].service],
+                              @"owner": [NSString stringWithUTF8String:kReach[i].owner],
                               @"found": @1,
                               @"open": @(kr == kIOReturnSuccess ? 1 : 0),
                               @"kr": @(kr),

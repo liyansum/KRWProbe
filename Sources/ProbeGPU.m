@@ -58,9 +58,11 @@ void ProbeGPUEnv(void) {
                                 @"reason": @"no-metal-device" });
             return;
         }
+        BOOL lowPower = [dev respondsToSelector:@selector(isLowPower)] ? dev.isLowPower : NO;
+        BOOL headless = [dev respondsToSelector:@selector(isHeadless)] ? dev.isHeadless : NO;
         [[ProbeLog shared] log:@"gpu_env: name=%@ registry=%llu lowPower=%@ headless=%@",
-            dev.name, (unsigned long long)dev.registryID,
-            dev.isLowPower ? @"yes" : @"no", dev.isHeadless ? @"yes" : @"no"];
+            dev.name ?: @"?", (unsigned long long)dev.registryID,
+            lowPower ? @"yes" : @"no", headless ? @"yes" : @"no"];
         [[ProbeLog shared] log:@"gpu_env: maxBufferLength=%llu recommendedMaxWorkingSet=%llu allocated=%llu",
             (unsigned long long)dev.maxBufferLength,
             (unsigned long long)dev.recommendedMaxWorkingSetSize,
