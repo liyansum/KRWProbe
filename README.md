@@ -33,6 +33,8 @@ Risky queue (may panic):
 | `scaler_full` | full crop/tile matrix (the path that panicked locally) |
 | `scaler_tile` | compressed/tile plane offset cases fixed in 27.3 |
 | `spec_revoke` | pty `revoke()` + ioctl race (27.2 spec_vnops gate) |
+| `scaler_alias_a` | IOVA adjacency sweep, neighbours created **before** the victim — forces the unchecked tiled write into a mapped neighbour instead of an unmapped DVA |
+| `scaler_alias_b` | same sweep, victim created first (DART IOVA order is undocumented; one of the two puts a neighbour above the victim's plane) |
 
 ## First device run (2026-12-10, iPhone15,2 / 27.0.1)
 
@@ -170,6 +172,49 @@ xcodebuild -project KRWProbe.xcodeproj -scheme KRWProbe -sdk iphoneos \
 - v1.12 run: `48511968638`; release: <https://github.com/liyansum/KRWProbe/releases/tag/v1.12>
   - No-panic input-surface checksum: `vt_ps11_1080_10_check` (control) and `vt_ps11_1080_21_check` fill the input IOSurface with 0xAB, encode, wait, then count changed bytes. Detects whether the 21-ID OOB DMA write lands in the input surface. Workflow is now `workflow_dispatch` only.
   - SHA-256: `c7206fcebdd50d589038dce4c8e94a24becffc5a5a848f322f58b00975bee4ec`
+
+## 27.3 (24C65) diff result — what the fixes say
+
+`xnu-13432.62.1~10`, compared against 27.0.1 (`24A446`) and 27.2.1 (`24B156`):
+
+| kext | 27.2 new strings | 27.3 new strings | shape |
+|---|---|---|---|
+| `AppleM2ScalerCSCDriver` | +135 | +144 | `validateBufferRegions`, tile-data offset checks, PIODMA reclaim |
+| `AppleAVE2` | +106 | +40 | 57 count checks, `AVE_HEVC_CheckVPSExtBounds` |
+| `AppleH11ANEInterface` | +218 | +650 | ANE shared-memory message size/offset validation |
+| `com.apple.iokit.IOSurface` | 0 | 0 | untouched in both |
+
+`com.apple.iokit.IOSurface` is byte-identical between all three builds — the
+"27.2 fixed the IOSurface UAF" note below does not hold; the kext never changed.
+
+A subsystem patched in **two consecutive** releases is either an incomplete fix
+or a systematic sweep of one bug family. Both mean the family's edges are not
+finished, which is the only reliable signal for finding an unfixed sibling.
+
+## Ceiling of the Scaler line
+
+`validateBufferRegions` is missing on 27.0.1, so an over-long tiled write walks
+past the destination plane. That is a **DMA** bug, not a CPU memory bug:
+
+- If the walk leaves the client's IOVA window → DART translates nothing →
+  terminal fault (`dart-scaler` PTE-invalid) → panic. This is everything v0.4
+  through v0.9 hit.
+- If the walk reaches an IOSurface the same accelerator client already mapped →
+  the write lands in live memory and is observable from userspace.
+
+`scaler_alias_*` builds the second case on purpose. A hit is written to
+`Documents/alias_hit.txt`:
+
+```
+HIT phase=0 rows=272 bpr=0x40 alloc=0x4000 neighbour=2 off=0x1f0 first_val=0xdeadbeef changed_words=64
+```
+
+A hit means: deterministic hardware write at a chosen offset inside another
+surface of the same process. It is **not** kernel read/write. DART maps device
+addresses onto surface pages, never onto kernel heap, so no parameter of this
+bug can reach a `kalloc` object. Treat a hit as a cross-surface write primitive
+and stop; the kernel primitive has to come from a different surface entirely
+(ANE mailbox parsing, or a `kalloc_var` consumer).
 
 ## Before you run
 

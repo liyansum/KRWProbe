@@ -58,3 +58,17 @@ void ProbeScaler_Compressed(void) {
     int r = run_scaler_compressed_oob();
     [[ProbeLog shared] log:@"scaler compressed: sweep returned %d", r];
 }
+
+void ProbeScaler_AliasA(void) {
+    [[ProbeLog shared] log:@"scaler alias A: neighbours before victim (mapped OOB target)"];
+    int r = run_scaler_iova_alias(0);
+    [[ProbeLog shared] log:@"scaler alias A: hits=%d", r];
+    if (r > 0) [[ProbeLog shared] log:@"scaler alias A: ALIAS PRIMITIVE — see alias_hit.txt"];
+}
+
+void ProbeScaler_AliasB(void) {
+    [[ProbeLog shared] log:@"scaler alias B: victim before neighbours"];
+    int r = run_scaler_iova_alias(1);
+    [[ProbeLog shared] log:@"scaler alias B: hits=%d", r];
+    if (r > 0) [[ProbeLog shared] log:@"scaler alias B: ALIAS PRIMITIVE — see alias_hit.txt"];
+}

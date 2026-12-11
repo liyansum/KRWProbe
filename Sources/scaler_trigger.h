@@ -18,6 +18,11 @@ int run_scaler_crop_sweep(const int64_t *offsets, int count);
 int run_scaler_tile_oob(void);
 int run_scaler_compressed_oob(void);
 
+// IOVA adjacency probe: force the unchecked tiled write into a mapped
+// neighbour surface instead of an unmapped IOVA. phase 0 = neighbours created
+// before the victim, phase 1 = after. Returns the number of hits.
+int run_scaler_iova_alias(int phase);
+
 #ifdef __cplusplus
 }
 #endif

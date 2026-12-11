@@ -3,6 +3,11 @@
 NS_ASSUME_NONNULL_BEGIN
 
 void ProbeEnv(void);
+void ProbeReach(void);
+
+void ProbeGPUEnv(void);
+void ProbeGPUPressure(void);
+void ProbeGPUUAFChurn(void);
 
 void ProbeMetal_Env(void);
 void ProbeF1OOB(void);
@@ -70,5 +75,7 @@ void ProbeScaler_Repro(void);
 void ProbeScaler_Crop(void);
 void ProbeScaler_OOB(void);
 void ProbeScaler_Compressed(void);
+void ProbeScaler_AliasA(void);
+void ProbeScaler_AliasB(void);
 
 NS_ASSUME_NONNULL_END
