@@ -90,3 +90,9 @@ void ProbeScaler_OvfA(void) {
     int h = run_scaler_overflow(0);
     [[ProbeLog shared] log:@"scaler ovf A: hits=%d", h];
 }
+
+void ProbeScaler_TileExt(void) {
+    [[ProbeLog shared] log:@"scaler tileext: stride x rows vs plane tile-data size"];
+    int h = run_scaler_tile_extent();
+    [[ProbeLog shared] log:@"scaler tileext: hits=%d", h];
+}

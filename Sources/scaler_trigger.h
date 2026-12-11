@@ -32,6 +32,9 @@ int run_scaler_sync(void);
 // Oversized dst rect against a legal surface; returns neighbour hits.
 int run_scaler_overflow(int phase);
 
+// Tiled surface whose stride x rows exceeds its plane tile-data size.
+int run_scaler_tile_extent(void);
+
 #ifdef __cplusplus
 }
 #endif
