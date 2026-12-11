@@ -1100,3 +1100,84 @@ int run_scaler_iova_alias(int phase) {
     CFRelease(acc);
     return hits;
 }
+
+// ---------------------------------------------------------------------------
+// run_scaler_shape — find the transform-rect layout IOSurfaceAccelerator
+// actually accepts.
+//
+// Every existing transform in this file returns 0xE00002C2 (kIOReturnBadArgument)
+// on 27.0.1 — the safe path included. That makes every scaler probe built on
+// call_transform() meaningless: they all fail before touching hardware. The SPI
+// is private, the rect struct has no public header, and the guesses so far
+// (u32x8) are wrong.
+//
+// So: try each plausible layout once against a 64x64 -> 32x32 transform and
+// record the return code. First success defines the shape for everything else.
+// ---------------------------------------------------------------------------
+
+int run_scaler_shape(void) {
+    if (!load_iosurface() || !load_accelerator()) return -1;
+
+    IOSurfaceAcceleratorRef acc = NULL;
+    IOReturn kr = gCreate(kCFAllocatorDefault, NULL, &acc);
+    if (kr != kIOReturnSuccess || !acc) {
+        log_both("shape: accelerator create fail kr=0x%x", kr);
+        return -1;
+    }
+
+    IOSurfaceRef src = make_surface(64, 64, 'BGRA', 64 * 64 * 4, nil, nil);
+    IOSurfaceRef dst = make_surface(32, 32, 'BGRA', 32 * 32 * 4, nil, nil);
+    if (!src || !dst) {
+        log_both("shape: surface create failed src=%p dst=%p", src, dst);
+        if (src) CFRelease(src);
+        if (dst) CFRelease(dst);
+        CFRelease(acc);
+        return -1;
+    }
+
+    struct { CGRect src, dst; } *vA = calloc(1, sizeof(*vA));
+    vA->src = CGRectMake(0, 0, 64, 64);
+    vA->dst = CGRectMake(0, 0, 32, 32);
+
+    uint32_t *vB = calloc(8, sizeof(uint32_t));
+    vB[2] = 64; vB[3] = 64; vB[6] = 32; vB[7] = 32;
+
+    int64_t *vC = calloc(8, sizeof(int64_t));
+    vC[2] = 64; vC[3] = 64; vC[6] = 32; vC[7] = 32;
+
+    struct { CGRect src, dst; uint32_t flags; } *vD = calloc(1, sizeof(*vD));
+    vD->src = CGRectMake(0, 0, 64, 64);
+    vD->dst = CGRectMake(0, 0, 32, 32);
+
+    uint32_t *vE = calloc(4, sizeof(uint32_t));
+    vE[2] = 32; vE[3] = 32;
+
+    struct { const char *name; void *p; size_t sz; } tab[] = {
+        { "cgrect2",      vA, 64 },
+        { "u32x8",        vB, 32 },
+        { "i64x8",        vC, 64 },
+        { "cgrect2+flag", vD, 72 },
+        { "u32x4",        vE, 16 },
+        { "null",         NULL, 0 },
+    };
+
+    int winner = -1;
+    for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
+        uint32_t cmd = 0;
+        mark_case("shape", tab[i].name, (int64_t)i, (uint32_t)tab[i].sz, 0, 0);
+        IOReturn r = call_transform(acc, src, dst, tab[i].p, &cmd);
+        log_both("shape: %-13s size=%-2zu -> kr=0x%x cmd=%u%s",
+                 tab[i].name, tab[i].sz, r, cmd,
+                 r == kIOReturnSuccess ? "  <== WORKS" : "");
+        if (r == kIOReturnSuccess && winner < 0) winner = (int)i;
+    }
+
+    log_both("shape: winner=%d (%s)", winner,
+             winner >= 0 ? tab[winner].name : "none");
+
+    free(vA); free(vB); free(vC); free(vD); free(vE);
+    CFRelease(src);
+    CFRelease(dst);
+    CFRelease(acc);
+    return winner;
+}

@@ -72,3 +72,9 @@ void ProbeScaler_AliasB(void) {
     [[ProbeLog shared] log:@"scaler alias B: hits=%d", r];
     if (r > 0) [[ProbeLog shared] log:@"scaler alias B: ALIAS PRIMITIVE — see alias_hit.txt"];
 }
+
+void ProbeScaler_Shape(void) {
+    [[ProbeLog shared] log:@"scaler shape: transform-rect layout sweep (all calls returned 0xE00002C2)"];
+    int w = run_scaler_shape();
+    [[ProbeLog shared] log:@"scaler shape: winner=%d", w];
+}

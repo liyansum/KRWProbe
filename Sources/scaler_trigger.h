@@ -23,6 +23,9 @@ int run_scaler_compressed_oob(void);
 // before the victim, phase 1 = after. Returns the number of hits.
 int run_scaler_iova_alias(int phase);
 
+// Try each plausible transform-rect layout; returns the winning index or -1.
+int run_scaler_shape(void);
+
 #ifdef __cplusplus
 }
 #endif

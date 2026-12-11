@@ -248,3 +248,102 @@ void ProbeGPUUAFChurn(void) {
         [rs commit];
     }
 }
+
+// C5': drive IOGPUGroupMemory::evict for real. Allocating past the recommended
+// working set only puts memory in a compressible state; it does not force the
+// residency-set path. Purging a member that is still registered in a committed
+// set does: the group has to drop it, then re-wire on demand.
+//
+// Each member keeps a canary in its contents. A member whose canary survives
+// Empty -> NonVolatile round-trip was never actually evicted; one that comes
+// back zeroed was; one that comes back with foreign bytes is a hit.
+void ProbeGPUPurgeEvict(void) {
+    @autoreleasepool {
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        if (!dev) {
+            gpu_write_result(@{ @"probe": @"gpu_purge_evict", @"status": @"blocked",
+                                @"reason": @"no-metal-device" });
+            return;
+        }
+        if (@available(iOS 18.0, *)) {
+        } else {
+            gpu_write_result(@{ @"probe": @"gpu_purge_evict", @"status": @"blocked",
+                                @"reason": @"os-too-old" });
+            return;
+        }
+
+        const NSUInteger chunk = 64u * 1024u * 1024u;
+        const int members = 8;
+        NSMutableArray<id<MTLBuffer>> *bufs = [NSMutableArray array];
+        for (int i = 0; i < members; i++) {
+            id<MTLBuffer> b = [dev newBufferWithLength:chunk
+                                               options:MTLResourceStorageModeShared];
+            if (!b) break;
+            memset(b.contents, 0xA0 + i, chunk);
+            [bufs addObject:b];
+        }
+        if (bufs.count < 4) {
+            gpu_write_result(@{ @"probe": @"gpu_purge_evict", @"status": @"blocked",
+                                @"reason": @"allocation-failed",
+                                @"count": @(bufs.count) });
+            return;
+        }
+
+        MTLResidencySetDescriptor *d = [MTLResidencySetDescriptor new];
+        NSError *err = nil;
+        id<MTLResidencySet> rs = [dev newResidencySetWithDescriptor:d error:&err];
+        if (!rs) {
+            gpu_write_result(@{ @"probe": @"gpu_purge_evict", @"status": @"blocked",
+                                @"reason": err.localizedDescription ?: @"residency-set-nil" });
+            return;
+        }
+
+        for (id<MTLBuffer> b in bufs) [rs addAllocation:b];
+        [rs commit];
+        [rs requestResidency];
+        [[ProbeLog shared] log:@"gpu_purge_evict: %lu members resident", (unsigned long)rs.allocationCount];
+
+        int survived = 0, zeroed = 0, foreign = 0, nullMap = 0;
+        for (NSUInteger i = 0; i < bufs.count; i++) {
+            @autoreleasepool {
+                id<MTLBuffer> b = bufs[i];
+                uint8_t want = (uint8_t)(0xA0 + i);
+
+                MTLPurgeableState prev = [b setPurgeableState:MTLPurgeableStateEmpty];
+                [rs removeAllocation:b];
+                [rs commit];
+                [rs addAllocation:b];
+                [rs requestResidency];
+                [b setPurgeableState:MTLPurgeableStateNonVolatile];
+                [rs commit];
+
+                uint8_t *p = (uint8_t *)b.contents;
+                if (!p) {
+                    nullMap++;
+                } else if (p[0] == want && p[chunk - 1] == want) {
+                    survived++;
+                } else if (p[0] == 0 && p[chunk - 1] == 0) {
+                    zeroed++;
+                } else {
+                    foreign++;
+                    [[ProbeLog shared] log:@"gpu_purge_evict: member %lu foreign head=0x%02x tail=0x%02x prev=%lu",
+                        (unsigned long)i, p[0], p[chunk - 1], (unsigned long)prev];
+                }
+                [rs endResidency];
+            }
+        }
+
+        [[ProbeLog shared] log:@"gpu_purge_evict: survived=%d zeroed=%d foreign=%d null=%d",
+            survived, zeroed, foreign, nullMap];
+        gpu_write_result(@{ @"probe": @"gpu_purge_evict",
+                            @"status": foreign ? @"hit" : @"no-hit",
+                            @"members": @(bufs.count),
+                            @"survived": @(survived),
+                            @"zeroed": @(zeroed),
+                            @"foreign": @(foreign),
+                            @"null": @(nullMap),
+                            @"evidence": foreign ? @"foreign-bytes-after-rewire" : @"no-anomaly" });
+        [rs removeAllAllocations];
+        [rs commit];
+    }
+}
