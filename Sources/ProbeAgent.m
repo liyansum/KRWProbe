@@ -84,8 +84,8 @@ static NSString *agt_dumpfw(NSString *path, NSString *tag) {
                 NSData *blob = [NSData dataWithBytesNoCopy:(void *)(base + sg->fileoff)
                                                     length:(NSUInteger)sg->filesize freeWhenDone:NO];
                 BOOL ok = [blob writeToFile:fn atomically:YES];
-                [r appendFormat:@"%s %s size=%llu %@\n", tag.UTF8String, seg, sg->filesize,
-                               ok ? @"ok" : @"FAILED"];
+                [r appendFormat:@"%s %s size=%llu %@ path=%@\n", tag.UTF8String, seg, sg->filesize,
+                               ok ? @"ok" : @"FAILED", fn];
             }
         }
         lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
@@ -133,6 +133,12 @@ static NSString *agt_run(NSString *line) {
     NSString *op = t[0];
 
     if ([op isEqualToString:@"ping"]) return @"pong";
+
+    if ([op isEqualToString:@"paths"]) {
+        NSArray *d = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        return [NSString stringWithFormat:@"home=%@\ndocs=%@\ntmp=%@",
+                NSHomeDirectory(), d.count ? d[0] : @"(nil)", NSTemporaryDirectory()];
+    }
 
     if ([op isEqualToString:@"open"] && t.count >= 3) {
         io_service_t svc = IOServiceGetMatchingService(0, IOServiceMatching(t[1].UTF8String));
