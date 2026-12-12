@@ -110,6 +110,35 @@ static NSString *agt_dumpfw(NSString *path, NSString *tag) {
     return r.length ? r : @"no-segments";
 }
 
+
+static NSString *agt_fs_read(NSString *path, NSUInteger max) {
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    if (!d) return [NSString stringWithFormat:@"errno=%d", errno];
+    NSUInteger n = MIN(d.length, max ? max : d.length);
+    return agt_hex(d.bytes, n);
+}
+
+static NSString *agt_fs_write(NSString *path, NSString *hex) {
+    NSData *d = agt_unhex(hex);
+    NSError *e = nil;
+    BOOL ok = [d writeToFile:path options:NSDataWritingAtomic error:&e];
+    return ok ? [NSString stringWithFormat:@"ok %lu", (unsigned long)d.length]
+              : [NSString stringWithFormat:@"failed %@", e.localizedDescription];
+}
+
+static NSString *agt_fs_stat(NSString *path) {
+    struct stat st;
+    if (stat(path.fileSystemRepresentation, &st) != 0)
+        return [NSString stringWithFormat:@"errno=%d", errno];
+    return [NSString stringWithFormat:@"mode=%o uid=%u gid=%u size=%lld",
+            st.st_mode, st.st_uid, st.st_gid, (long long)st.st_size];
+}
+
+static NSString *agt_fs_list(NSString *path) {
+    NSArray *a = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:path error:nil];
+    return a ? [a componentsJoinedByString:@"\n"] : @"errno";
+}
+
 static NSString *agt_run(NSString *line) {
     NSArray<NSString *> *t = [line componentsSeparatedByString:@" "];
     if (!t.count) return @"empty";
