@@ -25,6 +25,7 @@
 #import <netinet/in.h>
 #import <arpa/inet.h>
 #import <errno.h>
+#import <sys/stat.h>
 #import <JavaScriptCore/JavaScriptCore.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
@@ -93,6 +94,39 @@ static NSString *agt_dumpfw(NSString *path, NSString *tag) {
     return r.length ? r : @"no-segments";
 }
 
+
+// File access, scoped to whatever the app's own sandbox allows. These are not a
+// sandbox escape: they run with the app's uid and profile, so a protected path
+// simply returns EPERM. They exist so a primitive that *does* widen the
+// boundary can be driven through the same channel and observed.
+static NSString *agt_fs_read(NSString *path, NSUInteger max) {
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    if (!d) return [NSString stringWithFormat:@"errno=%d", errno];
+    NSUInteger n = MIN(d.length, max ? max : d.length);
+    return agt_hex(d.bytes, n);
+}
+
+static NSString *agt_fs_write(NSString *path, NSString *hex) {
+    NSData *d = agt_unhex(hex);
+    NSError *e = nil;
+    BOOL ok = [d writeToFile:path options:NSDataWritingAtomic error:&e];
+    return ok ? [NSString stringWithFormat:@"ok %lu", (unsigned long)d.length]
+              : [NSString stringWithFormat:@"failed %@", e.localizedDescription];
+}
+
+static NSString *agt_fs_stat(NSString *path) {
+    struct stat st;
+    if (stat(path.fileSystemRepresentation, &st) != 0)
+        return [NSString stringWithFormat:@"errno=%d", errno];
+    return [NSString stringWithFormat:@"mode=%o uid=%u gid=%u size=%lld",
+            st.st_mode, st.st_uid, st.st_gid, (long long)st.st_size];
+}
+
+static NSString *agt_fs_list(NSString *path) {
+    NSArray *a = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:path error:nil];
+    return a ? [a componentsJoinedByString:@"\n"] : @"errno";
+}
+
 static NSString *agt_run(NSString *line) {
     NSArray<NSString *> *t = [line componentsSeparatedByString:@" "];
     if (!t.count) return @"empty";
@@ -150,6 +184,20 @@ static NSString *agt_run(NSString *line) {
 
     if ([op isEqualToString:@"dumpfw"] && t.count >= 3) {
         return agt_dumpfw(t[1], t[2]);
+    }
+
+    if ([op isEqualToString:@"fsread"] && t.count >= 2) {
+        NSUInteger max = t.count >= 3 ? (NSUInteger)strtoul(t[2].UTF8String, NULL, 0) : 0;
+        return agt_fs_read(t[1], max);
+    }
+    if ([op isEqualToString:@"fswrite"] && t.count >= 3) {
+        return agt_fs_write(t[1], t[2]);
+    }
+    if ([op isEqualToString:@"fsstat"] && t.count >= 2) {
+        return agt_fs_stat(t[1]);
+    }
+    if ([op isEqualToString:@"fsls"] && t.count >= 2) {
+        return agt_fs_list(t[1]);
     }
 
     if ([op isEqualToString:@"list"] && t.count >= 2) {
@@ -286,6 +334,14 @@ static void js_init(void) {
         kern_return_t kr = IOConnectCallStructMethod(g_conns[s], sel.unsignedIntValue, in.bytes, in.length, out, &os);
         return @{ @"kr": @(kr), @"out": agt_hex(out, os) };
     };
+    g_js[@"fsRead"] = ^id(NSString *path, NSNumber *max) {
+        return agt_fs_read(path, max.unsignedIntegerValue);
+    };
+    g_js[@"fsWrite"] = ^id(NSString *path, NSString *hex) {
+        return agt_fs_write(path, hex);
+    };
+    g_js[@"fsStat"] = ^id(NSString *path) { return agt_fs_stat(path); };
+    g_js[@"fsList"] = ^id(NSString *path) { return agt_fs_list(path); };
     g_js[@"listSvc"] = ^id(NSString *svc) {
         io_iterator_t it = 0;
         if (IOServiceGetMatchingServices(0, IOServiceMatching(svc.UTF8String), &it) != KERN_SUCCESS) return @(-1);
@@ -376,6 +432,28 @@ static void agt_serve_conn(int fd) {
     NSString *req = [NSString stringWithUTF8String:buf];
     NSString *body = @"bad request\n";
     NSString *status = @"400 Bad Request";
+
+    if ([req hasPrefix:@"GET /file?p="]) {
+        NSString *rest = [req substringFromIndex:12];
+        NSRange sp = [rest rangeOfString:@" "];
+        if (sp.location != NSNotFound) rest = [rest substringToIndex:sp.location];
+        NSString *p = agt_url_decode(rest);
+        NSData *d = [NSData dataWithContentsOfFile:p];
+        if (!d) {
+            body = @"not found\n";
+            status = @"404 Not Found";
+        } else {
+            NSString *head = [NSString stringWithFormat:
+                @"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                 "Content-Length: %lu\r\nConnection: close\r\n\r\n",
+                (unsigned long)d.length];
+            NSMutableData *resp2 = [[head dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+            [resp2 appendData:d];
+            write(fd, resp2.bytes, resp2.length);
+            close(fd);
+            return;
+        }
+    }
 
     if ([req hasPrefix:@"POST /js"]) {
         @try {
