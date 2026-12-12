@@ -11,7 +11,7 @@ settings:
     CLANG_ENABLE_OBJC_ARC: YES
 targets:
   KRWAgent:
-    type: dynamicLibrary
+    type: com.apple.product-type.library.dynamic
     platform: iOS
     sources:
       - path: Agent
