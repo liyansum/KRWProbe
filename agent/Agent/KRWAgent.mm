@@ -237,14 +237,44 @@ static void agent_loop(void) {
 
 __attribute__((constructor))
 static void krw_agent_init(void) {
+    // We cannot know in advance which spelling of the container the host app
+    // sees, so probe every candidate, drop a heartbeat in each writable one,
+    // and use the first that accepts the queue directory.
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
-    NSString *q = [docs stringByAppendingPathComponent:@"workspace/agent/queue"];
+    NSArray<NSString *> *cands = @[
+        @"/var/minis/workspace/agent/queue",
+        @"/var/minis/attachments/agent/queue",
+        [docs stringByAppendingPathComponent:@"workspace/agent/queue"],
+        [docs stringByAppendingPathComponent:@"agent/queue"],
+        [NSTemporaryDirectory() stringByAppendingPathComponent:@"agent/queue"],
+    ];
 
-    // iSH mounts the app container at /var/minis; prefer that spelling if it exists.
-    if ([[NSFileManager defaultManager] fileExistsAtPath:@"/var/minis/workspace"]) {
-        q = @"/var/minis/workspace/agent/queue";
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableString *report = [NSMutableString string];
+    [report appendFormat:@"pid=%d name=%@\n", getpid(), NSProcessInfo.processInfo.processName];
+
+    NSString *chosen = nil;
+    for (NSString *c in cands) {
+        NSError *e = nil;
+        BOOL ok = [fm createDirectoryAtPath:c withIntermediateDirectories:YES attributes:nil error:&e];
+        BOOL wrote = NO;
+        if (ok) {
+            NSString *hb = [c stringByAppendingPathComponent:@"agent-hello.txt"];
+            wrote = [@"alive\n" writeToFile:hb atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }
+        [report appendFormat:@"%@ mkdir=%d write=%d err=%@\n", c, ok, wrote, e.localizedDescription ?: @"-"];
+        if (ok && wrote && !chosen) chosen = c;
     }
-    strlcpy(g_queue, q.UTF8String, sizeof g_queue);
+
+    // Heartbeat at every candidate's parent, so at least one is visible from iSH.
+    for (NSString *c in cands) {
+        NSString *dir = [c stringByDeletingLastPathComponent];
+        NSString *hb = [dir stringByAppendingPathComponent:@"agent-load.txt"];
+        [report writeToFile:hb atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+
+    if (!chosen) return;
+    strlcpy(g_queue, chosen.UTF8String, sizeof g_queue);
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         agent_loop();
