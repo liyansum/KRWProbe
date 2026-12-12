@@ -4,6 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 void ProbeEnv(void);
 void ProbeReach(void);
+void ProbeJPEG_Selectors(void);
 
 void ProbeGPUEnv(void);
 void ProbeGPUPressure(void);

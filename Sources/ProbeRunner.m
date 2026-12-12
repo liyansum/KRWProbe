@@ -16,7 +16,7 @@
 }
 
 - (NSArray<NSString *> *)safeNames {
-    return @[ @"env", @"reach", @"gpu_env", @"metal_env", @"vt_encode", @"vt_prepare", @"vt_props", @"vt_mvhevc", @"vt_dims", @"infoleak", @"ave_open", @"iosurface_smoke", @"igmp_open", @"spec_open", @"scaler_safe" ];
+    return @[ @"env", @"reach", @"gpu_env", @"metal_env", @"vt_encode", @"vt_prepare", @"vt_props", @"vt_mvhevc", @"vt_dims", @"infoleak", @"ave_open", @"iosurface_smoke", @"igmp_open", @"spec_open", @"scaler_safe", @"jpeg_sel" ];
 }
 
 - (NSArray<NSString *> *)riskyNames {
@@ -32,7 +32,7 @@
 }
 
 - (void)runSafeQueue {
-    [self runQueue:self.safeNames key:@"safeIndexV6"];
+    [self runQueue:self.safeNames key:@"safeIndexV7"];
 }
 
 - (void)runRiskyQueue {
@@ -177,6 +177,7 @@ static NSString *QueueStamp(void) {
 - (void)runProbeNamed:(NSString *)name {
     if ([name isEqualToString:@"env"])                 { ProbeEnv(); return; }
     if ([name isEqualToString:@"reach"])               { ProbeReach(); return; }
+    if ([name isEqualToString:@"jpeg_sel"])            { ProbeJPEG_Selectors(); return; }
     if ([name isEqualToString:@"gpu_env"])             { ProbeGPUEnv(); return; }
     if ([name isEqualToString:@"gpu_pressure"])        { ProbeGPUPressure(); return; }
     if ([name isEqualToString:@"gpu_uaf_churn"])       { ProbeGPUUAFChurn(); return; }
@@ -251,7 +252,7 @@ static NSString *QueueStamp(void) {
 
 - (void)reset {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    for (NSString *key in @[ @"safeIndex", @"safeIndexV3", @"safeIndexV4", @"safeIndexV5", @"safeIndexV6", @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"riskyIndexV12", @"riskyIndexV13", @"riskyIndexV14", @"riskyIndexV15", @"riskyIndexV16", @"riskyIndexV17", @"riskyIndexV25", @"safeIndex.last", @"safeIndexV3.last", @"safeIndexV4.last", @"safeIndexV5.last", @"safeIndexV6.last", @"riskyIndex.last", @"riskyIndexV9.last", @"riskyIndexV10.last", @"riskyIndexV11.last", @"riskyIndexV12.last", @"riskyIndexV13.last", @"riskyIndexV14.last", @"riskyIndexV15.last", @"riskyIndexV16.last", @"riskyIndexV17.last", @"riskyIndexV25.last", @"aneIndexV1", @"aneIndexV1.last", @"aneLoadOK" ]) {
+    for (NSString *key in @[ @"safeIndex", @"safeIndexV3", @"safeIndexV4", @"safeIndexV5", @"safeIndexV7", @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"riskyIndexV12", @"riskyIndexV13", @"riskyIndexV14", @"riskyIndexV15", @"riskyIndexV16", @"riskyIndexV17", @"riskyIndexV25", @"safeIndex.last", @"safeIndexV3.last", @"safeIndexV4.last", @"safeIndexV5.last", @"safeIndexV7.last", @"riskyIndex.last", @"riskyIndexV9.last", @"riskyIndexV10.last", @"riskyIndexV11.last", @"riskyIndexV12.last", @"riskyIndexV13.last", @"riskyIndexV14.last", @"riskyIndexV15.last", @"riskyIndexV16.last", @"riskyIndexV17.last", @"riskyIndexV25.last", @"aneIndexV1", @"aneIndexV1.last", @"aneLoadOK" ]) {
         [d removeObjectForKey:key];
     }
     [d synchronize];
@@ -262,9 +263,9 @@ static NSString *QueueStamp(void) {
 
 - (NSString *)status {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    NSInteger s = [d integerForKey:@"safeIndexV6"];
+    NSInteger s = [d integerForKey:@"safeIndexV7"];
     NSInteger r = [d integerForKey:@"riskyIndexV25"];
-    NSString *sl = [d stringForKey:@"safeIndexV6.last"];
+    NSString *sl = [d stringForKey:@"safeIndexV7.last"];
     NSString *rl = [d stringForKey:@"riskyIndexV25.last"];
     NSInteger a = [d integerForKey:@"aneIndexV1"];
     NSString *al = [d stringForKey:@"aneIndexV1.last"];
