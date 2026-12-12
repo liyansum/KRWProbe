@@ -1,0 +1,48 @@
+name: build-agent
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        working-directory: agent
+        run: xcodegen generate
+
+      - name: Build dylib
+        working-directory: agent
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project KRWAgent.xcodeproj \
+            -scheme KRWAgent \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package
+        working-directory: agent
+        run: |
+          mkdir -p out
+          cp build/Build/Products/Release-iphoneos/libKRWAgent.dylib out/ 2>/dev/null || \
+          cp build/Build/Products/Release-iphoneos/*.dylib out/
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KRWAgent-dylib
+          path: agent/out/*.dylib
+          if-no-files-found: error
