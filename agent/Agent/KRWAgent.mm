@@ -114,7 +114,7 @@ static NSString *do_dumpfw(NSString *path, NSString *tag) {
 }
 
 static NSString *handle_command(NSString *line) {
-    NSArray *tok = [line componentsSeparatedByString:@" "];
+    NSArray<NSString *> *tok = [line componentsSeparatedByString:@" "];
     if (tok.count == 0) return @"empty";
     NSString *op = tok[0];
 
