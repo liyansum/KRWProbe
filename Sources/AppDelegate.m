@@ -1,5 +1,6 @@
 #import "AppDelegate.h"
 #import "ViewController.h"
+#import "Probes.h"
 
 @implementation AppDelegate
 
@@ -9,6 +10,7 @@
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     self.window.rootViewController = nav;
     [self.window makeKeyAndVisible];
+    ProbeAgentStart();
     return YES;
 }
 
