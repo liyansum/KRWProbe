@@ -44,6 +44,7 @@ targets:
           - "-framework Foundation"
           - "-framework UIKit"
           - "-framework IOKit"
+          - "-framework JavaScriptCore"
           - "-framework CoreFoundation"
           - "-framework Metal"
           - "-framework VideoToolbox"

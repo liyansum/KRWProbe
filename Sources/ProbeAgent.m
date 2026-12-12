@@ -25,6 +25,10 @@
 #import <netinet/in.h>
 #import <arpa/inet.h>
 #import <errno.h>
+#import <JavaScriptCore/JavaScriptCore.h>
+#import <mach-o/dyld.h>
+#import <mach-o/loader.h>
+#import <dlfcn.h>
 #import "ProbeLog.h"
 #import "Probes.h"
 
@@ -49,6 +53,44 @@ static NSData *agt_unhex(NSString *hex) {
         [d appendBytes:&b length:1];
     }
     return d;
+}
+
+
+static NSString *agt_dumpfw(NSString *path, NSString *tag) {
+    void *h = dlopen(path.UTF8String, RTLD_NOW);
+    if (!h) return [NSString stringWithFormat:@"dlopen-failed %s", dlerror()];
+    const struct mach_header_64 *mh = NULL;
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *nm = _dyld_get_image_name(i);
+        if (nm && strstr(nm, tag.UTF8String)) {
+            mh = (const struct mach_header_64 *)_dyld_get_image_header(i);
+            break;
+        }
+    }
+    if (!mh || mh->magic != MH_MAGIC_64) { dlclose(h); return @"image-not-found"; }
+    const char *base = (const char *)mh;
+    const struct load_command *lc = (const struct load_command *)(mh + 1);
+    NSMutableString *r = [NSMutableString string];
+    for (uint32_t i = 0; i < mh->ncmds; i++) {
+        if (lc->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *sg = (const struct segment_command_64 *)lc;
+            char seg[17] = {0};
+            memcpy(seg, sg->segname, 16);
+            if ((strcmp(seg, "__TEXT") == 0 || strcmp(seg, "__TEXT_EXEC") == 0) && sg->filesize) {
+                NSArray *d = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+                NSString *fn = [d[0] stringByAppendingPathComponent:
+                                [NSString stringWithFormat:@"%s.%s.bin", tag.UTF8String, seg]];
+                NSData *blob = [NSData dataWithBytesNoCopy:(void *)(base + sg->fileoff)
+                                                    length:(NSUInteger)sg->filesize freeWhenDone:NO];
+                BOOL ok = [blob writeToFile:fn atomically:YES];
+                [r appendFormat:@"%s %s size=%llu %@\n", tag.UTF8String, seg, sg->filesize,
+                               ok ? @"ok" : @"FAILED"];
+            }
+        }
+        lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
+    }
+    dlclose(h);
+    return r.length ? r : @"no-segments";
 }
 
 static NSString *agt_run(NSString *line) {
@@ -100,9 +142,14 @@ static NSString *agt_run(NSString *line) {
         }
         NSData *in = agt_unhex(t[3]);
         uint8_t out[512];
+        memset(out, 0, sizeof out);
         size_t os = sizeof out;
         kern_return_t kr = IOConnectCallStructMethod(g_conns[s], sel, in.bytes, in.length, out, &os);
         return [NSString stringWithFormat:@"kr=0x%x out=%s", kr, agt_hex(out, os).UTF8String];
+    }
+
+    if ([op isEqualToString:@"dumpfw"] && t.count >= 3) {
+        return agt_dumpfw(t[1], t[2]);
     }
 
     if ([op isEqualToString:@"list"] && t.count >= 2) {
@@ -172,6 +219,98 @@ void ProbeAgentQueue(void) {
     [[ProbeLog shared] log:@"agent: queue active at %@", g_qdir ?: @"(none)"];
 }
 
+
+// ---------------------------------------------------------------------------
+// JavaScript bridge.
+//
+// iOS will not let an app run generated machine code: without the restricted
+// `dynamic-codesigning` entitlement, mprotect(PROT_EXEC) on anonymous memory is
+// refused and every executable page must be covered by a code signature. So no
+// JIT. But an interpreter is just a program reading data, and JavaScriptCore
+// ships in the SDK — which means the *logic* can live in a script while the
+// native primitives stay compiled once.
+//
+// POST /js with a script body. `print()` output is returned.
+// ---------------------------------------------------------------------------
+
+static JSContext *g_js = nil;
+static NSMutableString *g_js_out = nil;
+
+static void js_init(void) {
+    if (g_js) return;
+    g_js = [[JSContext alloc] init];
+    g_js_out = [NSMutableString string];
+
+    __weak NSMutableString *out = g_js_out;
+    g_js[@"print"] = ^(id v) {
+        [out appendFormat:@"%@\n", v];
+    };
+    g_js[@"openSvc"] = ^id(NSString *svc, NSNumber *type) {
+        io_service_t s = IOServiceGetMatchingService(0, IOServiceMatching(svc.UTF8String));
+        if (!s) return @{ @"kr": @(-536870212), @"handle": @(-1) };
+        io_connect_t c = 0;
+        kern_return_t kr = IOServiceOpen(s, mach_task_self(), type.unsignedIntValue, &c);
+        IOObjectRelease(s);
+        if (kr != KERN_SUCCESS || !c) return @{ @"kr": @(kr), @"handle": @(-1) };
+        for (int i = 0; i < AGT_MAX; i++) {
+            if (!g_conns[i]) { g_conns[i] = c; return @{ @"kr": @(0), @"handle": @(i) }; }
+        }
+        IOServiceClose(c);
+        return @{ @"kr": @(-1), @"handle": @(-1) };
+    };
+    g_js[@"closeSvc"] = ^(NSNumber *slot) {
+        int s = slot.intValue;
+        if (s < 0 || s >= AGT_MAX || !g_conns[s]) return;
+        IOServiceClose(g_conns[s]);
+        g_conns[s] = 0;
+    };
+    g_js[@"callScalar"] = ^id(NSNumber *slot, NSNumber *sel, NSArray *args) {
+        int s = slot.intValue;
+        if (s < 0 || s >= AGT_MAX || !g_conns[s]) return @{ @"kr": @(-1) };
+        uint64_t in[8] = {0}, outv[16] = {0};
+        uint32_t n = (uint32_t)MIN(args.count, (NSUInteger)8);
+        for (uint32_t i = 0; i < n; i++) in[i] = [args[i] unsignedLongLongValue];
+        uint32_t oc = 16;
+        kern_return_t kr = IOConnectCallScalarMethod(g_conns[s], sel.unsignedIntValue, in, n, outv, &oc);
+        NSMutableArray *o = [NSMutableArray array];
+        for (uint32_t i = 0; i < oc && i < 8; i++) [o addObject:@(outv[i])];
+        return @{ @"kr": @(kr), @"out": o };
+    };
+    g_js[@"callStruct"] = ^id(NSNumber *slot, NSNumber *sel, NSString *hex) {
+        int s = slot.intValue;
+        if (s < 0 || s >= AGT_MAX || !g_conns[s]) return @{ @"kr": @(-1) };
+        NSData *in = agt_unhex(hex);
+        uint8_t out[1024];
+        memset(out, 0, sizeof out);
+        size_t os = sizeof out;
+        kern_return_t kr = IOConnectCallStructMethod(g_conns[s], sel.unsignedIntValue, in.bytes, in.length, out, &os);
+        return @{ @"kr": @(kr), @"out": agt_hex(out, os) };
+    };
+    g_js[@"listSvc"] = ^id(NSString *svc) {
+        io_iterator_t it = 0;
+        if (IOServiceGetMatchingServices(0, IOServiceMatching(svc.UTF8String), &it) != KERN_SUCCESS) return @(-1);
+        int n = 0;
+        while (IOIteratorNext(it)) n++;
+        IOObjectRelease(it);
+        return @(n);
+    };
+}
+
+static NSString *js_eval(NSString *src) {
+    js_init();
+    [g_js_out setString:@""];
+    JSValue *v = [g_js evaluateScript:src];
+    if (v.isUndefined) {
+        if (g_js.exception) {
+            [g_js_out appendFormat:@"exception: %@\n", g_js.exception];
+            g_js.exception = nil;
+        }
+    } else {
+        [g_js_out appendFormat:@"=> %@\n", v];
+    }
+    return g_js_out;
+}
+
 // ---------------------------------------------------------------------------
 // HTTP endpoint. iSH is bridged to the device network stack (the shell sees
 // en0/pdp_ip0 directly), so a listener bound to 127.0.0.1 inside this app is
@@ -202,14 +341,51 @@ static NSString *agt_url_decode(NSString *s) {
 }
 
 static void agt_serve_conn(int fd) {
-    char buf[2048];
-    ssize_t n = read(fd, buf, sizeof(buf) - 1);
-    if (n <= 0) { close(fd); return; }
-    buf[n] = 0;
+    static char buf[65536];
+    ssize_t got = 0, n = 0;
+    while (got < (ssize_t)sizeof(buf) - 1) {
+        n = read(fd, buf + got, sizeof(buf) - 1 - got);
+        if (n <= 0) break;
+        got += n;
+        buf[got] = 0;
+        if (strstr(buf, "\r\n\r\n")) break;
+    }
+    if (got <= 0) { close(fd); return; }
+    buf[got] = 0;
+
+    // body after the header block, honouring Content-Length
+    char *hdr_end = strstr(buf, "\r\n\r\n");
+    NSString *body_in = @"";
+    if (hdr_end) {
+        size_t hlen = (hdr_end - buf) + 4;
+        size_t blen = got > (ssize_t)hlen ? (size_t)(got - hlen) : 0;
+        char *cl = strcasestr(buf, "Content-Length:");
+        if (cl) {
+            long want = strtol(cl + 15, NULL, 10);
+            while ((long)blen < want && got < (ssize_t)sizeof(buf) - 1) {
+                ssize_t m = read(fd, buf + got, sizeof(buf) - 1 - got);
+                if (m <= 0) break;
+                got += m;
+                blen += m;
+            }
+            buf[got] = 0;
+        }
+        body_in = [[NSString alloc] initWithBytes:buf + hlen length:blen encoding:NSUTF8StringEncoding] ?: @"";
+    }
 
     NSString *req = [NSString stringWithUTF8String:buf];
     NSString *body = @"bad request\n";
     NSString *status = @"400 Bad Request";
+
+    if ([req hasPrefix:@"POST /js"]) {
+        @try {
+            body = [js_eval(body_in) copy];
+            status = @"200 OK";
+        } @catch (NSException *e) {
+            body = [NSString stringWithFormat:@"js exception %@\n", e.reason];
+        }
+        goto respond;
+    }
 
     NSRange q = [req rangeOfString:@"?c="];
     if (q.location != NSNotFound) {
@@ -232,6 +408,7 @@ static void agt_serve_conn(int fd) {
         status = @"200 OK";
     }
 
+respond:
     NSString *resp = [NSString stringWithFormat:
         @"HTTP/1.1 %@\r\nContent-Type: text/plain\r\nContent-Length: %lu\r\n"
          "Connection: close\r\n\r\n%@",

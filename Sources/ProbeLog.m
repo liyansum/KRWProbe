@@ -137,7 +137,7 @@ static void WriteFile(NSString *path, NSString *text) {
 
     BOOL ok = [ZipWriter zipDirectory:dir
                                toPath:zipPath
-                    includeExtensions:@[ @"log", @"jsonl", @"json", @"txt" ]];
+                    includeExtensions:@[ @"log", @"jsonl", @"json", @"txt", @"bin" ]];
     if (!ok) {
         [self log:@"export: zip failed for %@", dir];
         return nil;
