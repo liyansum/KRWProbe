@@ -69,62 +69,45 @@ static NSString *agt_dumpfw(NSString *path, NSString *tag) {
         }
     }
     if (!mh || mh->magic != MH_MAGIC_64) { dlclose(h); return @"image-not-found"; }
-    const char *base = (const char *)mh;
+
+    // A dyld-cache image has no file layout in memory: segment fileoff is a
+    // leftover from the original file and points at unrelated pages. Address
+    // segments by (vmaddr - __TEXT.vmaddr) from the loaded header instead.
     const struct load_command *lc = (const struct load_command *)(mh + 1);
+    uint64_t textVm = 0;
+    for (uint32_t i = 0; i < mh->ncmds; i++) {
+        if (lc->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *sg = (const struct segment_command_64 *)lc;
+            if (strncmp(sg->segname, "__TEXT", 6) == 0) { textVm = sg->vmaddr; break; }
+        }
+        lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
+    }
+    if (!textVm) { dlclose(h); return @"no-text-vmaddr"; }
+
+    const char *base = (const char *)mh;
+    lc = (const struct load_command *)(mh + 1);
     NSMutableString *r = [NSMutableString string];
     for (uint32_t i = 0; i < mh->ncmds; i++) {
         if (lc->cmd == LC_SEGMENT_64) {
             const struct segment_command_64 *sg = (const struct segment_command_64 *)lc;
             char seg[17] = {0};
             memcpy(seg, sg->segname, 16);
-            if ((strcmp(seg, "__TEXT") == 0 || strcmp(seg, "__TEXT_EXEC") == 0) && sg->filesize) {
+            if ((strcmp(seg, "__TEXT") == 0 || strcmp(seg, "__TEXT_EXEC") == 0) && sg->vmsize) {
                 NSArray *d = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
                 NSString *fn = [d[0] stringByAppendingPathComponent:
                                 [NSString stringWithFormat:@"%s.%s.bin", tag.UTF8String, seg]];
-                NSData *blob = [NSData dataWithBytesNoCopy:(void *)(base + sg->fileoff)
-                                                    length:(NSUInteger)sg->filesize freeWhenDone:NO];
+                const char *src = base + (uint64_t)(sg->vmaddr - textVm);
+                NSData *blob = [NSData dataWithBytesNoCopy:(void *)src
+                                                    length:(NSUInteger)sg->vmsize freeWhenDone:NO];
                 BOOL ok = [blob writeToFile:fn atomically:YES];
-                [r appendFormat:@"%s %s size=%llu %@ path=%@\n", tag.UTF8String, seg, sg->filesize,
-                               ok ? @"ok" : @"FAILED", fn];
+                [r appendFormat:@"%s %s vm=0x%llx size=%llu %@ path=%@\n", tag.UTF8String, seg,
+                               sg->vmaddr, sg->vmsize, ok ? @"ok" : @"FAILED", fn];
             }
         }
         lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
     }
     dlclose(h);
     return r.length ? r : @"no-segments";
-}
-
-
-// File access, scoped to whatever the app's own sandbox allows. These are not a
-// sandbox escape: they run with the app's uid and profile, so a protected path
-// simply returns EPERM. They exist so a primitive that *does* widen the
-// boundary can be driven through the same channel and observed.
-static NSString *agt_fs_read(NSString *path, NSUInteger max) {
-    NSData *d = [NSData dataWithContentsOfFile:path];
-    if (!d) return [NSString stringWithFormat:@"errno=%d", errno];
-    NSUInteger n = MIN(d.length, max ? max : d.length);
-    return agt_hex(d.bytes, n);
-}
-
-static NSString *agt_fs_write(NSString *path, NSString *hex) {
-    NSData *d = agt_unhex(hex);
-    NSError *e = nil;
-    BOOL ok = [d writeToFile:path options:NSDataWritingAtomic error:&e];
-    return ok ? [NSString stringWithFormat:@"ok %lu", (unsigned long)d.length]
-              : [NSString stringWithFormat:@"failed %@", e.localizedDescription];
-}
-
-static NSString *agt_fs_stat(NSString *path) {
-    struct stat st;
-    if (stat(path.fileSystemRepresentation, &st) != 0)
-        return [NSString stringWithFormat:@"errno=%d", errno];
-    return [NSString stringWithFormat:@"mode=%o uid=%u gid=%u size=%lld",
-            st.st_mode, st.st_uid, st.st_gid, (long long)st.st_size];
-}
-
-static NSString *agt_fs_list(NSString *path) {
-    NSArray *a = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:path error:nil];
-    return a ? [a componentsJoinedByString:@"\n"] : @"errno";
 }
 
 static NSString *agt_run(NSString *line) {
