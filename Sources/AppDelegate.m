@@ -11,6 +11,7 @@
     self.window.rootViewController = nav;
     [self.window makeKeyAndVisible];
     ProbeAgentStart();
+    ProbeAgentServe(8899);
     return YES;
 }
 

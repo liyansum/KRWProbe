@@ -21,6 +21,10 @@
 #import <unistd.h>
 #import <stdlib.h>
 #import <string.h>
+#import <sys/socket.h>
+#import <netinet/in.h>
+#import <arpa/inet.h>
+#import <errno.h>
 #import "ProbeLog.h"
 #import "Probes.h"
 
@@ -166,4 +170,106 @@ void ProbeAgentStart(void) {
 void ProbeAgentQueue(void) {
     ProbeAgentStart();
     [[ProbeLog shared] log:@"agent: queue active at %@", g_qdir ?: @"(none)"];
+}
+
+// ---------------------------------------------------------------------------
+// HTTP endpoint. iSH is bridged to the device network stack (the shell sees
+// en0/pdp_ip0 directly), so a listener bound to 127.0.0.1 inside this app is
+// reachable from the shell at 127.0.0.1:PORT with no file copying at all.
+//
+//   curl -s "http://127.0.0.1:8899/c?c=list%20AppleJPEGDriver"
+//
+// The app must be in the foreground; iOS suspends background apps and the
+// listener dies with them.
+// ---------------------------------------------------------------------------
+
+static NSString *agt_url_decode(NSString *s) {
+    NSMutableString *o = [NSMutableString string];
+    const char *c = s.UTF8String;
+    for (size_t i = 0; c && c[i]; i++) {
+        if (c[i] == '%' && c[i+1] && c[i+2]) {
+            unsigned v = 0;
+            sscanf(c + i + 1, "%2x", &v);
+            [o appendFormat:@"%c", (char)v];
+            i += 2;
+        } else if (c[i] == '+') {
+            [o appendString:@" "];
+        } else {
+            [o appendFormat:@"%c", c[i]];
+        }
+    }
+    return o;
+}
+
+static void agt_serve_conn(int fd) {
+    char buf[2048];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    if (n <= 0) { close(fd); return; }
+    buf[n] = 0;
+
+    NSString *req = [NSString stringWithUTF8String:buf];
+    NSString *body = @"bad request\n";
+    NSString *status = @"400 Bad Request";
+
+    NSRange q = [req rangeOfString:@"?c="];
+    if (q.location != NSNotFound) {
+        NSString *rest = [req substringFromIndex:q.location + 3];
+        NSRange sp = [rest rangeOfString:@" "];
+        if (sp.location != NSNotFound) rest = [rest substringToIndex:sp.location];
+        NSString *cmd = agt_url_decode(rest);
+        @try {
+            body = [[agt_run(cmd) stringByAppendingString:@"\n"] copy];
+            status = @"200 OK";
+            [[ProbeLog shared] log:@"http: %@ -> %@", cmd, body];
+        } @catch (NSException *e) {
+            body = [NSString stringWithFormat:@"exception %@\n", e.reason];
+            status = @"500 Internal Server Error";
+        }
+    } else if ([req hasPrefix:@"GET / "]) {
+        body = @"KRWAgent http endpoint\n"
+                "GET /c?c=<urlencoded command>\n"
+                "ops: ping open call callstruct close list prop\n";
+        status = @"200 OK";
+    }
+
+    NSString *resp = [NSString stringWithFormat:
+        @"HTTP/1.1 %@\r\nContent-Type: text/plain\r\nContent-Length: %lu\r\n"
+         "Connection: close\r\n\r\n%@",
+        status, (unsigned long)[body lengthOfBytesUsingEncoding:NSUTF8StringEncoding], body];
+    NSData *d = [resp dataUsingEncoding:NSUTF8StringEncoding];
+    write(fd, d.bytes, d.length);
+    close(fd);
+}
+
+static void agt_serve_loop(int port) {
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (srv < 0) { [[ProbeLog shared] log:@"http: socket failed"]; return; }
+    int on = 1;
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    if (bind(srv, (struct sockaddr *)&a, sizeof a) != 0) {
+        [[ProbeLog shared] log:@"http: bind 127.0.0.1:%d failed errno=%d", port, errno];
+        close(srv);
+        return;
+    }
+    listen(srv, 8);
+    [[ProbeLog shared] log:@"http: listening on 127.0.0.1:%d", port];
+
+    while (g_run) {
+        int c = accept(srv, NULL, NULL);
+        if (c < 0) { usleep(50 * 1000); continue; }
+        agt_serve_conn(c);
+    }
+    close(srv);
+}
+
+void ProbeAgentServe(int port) {
+    ProbeAgentStart();
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ agt_serve_loop(port); });
 }

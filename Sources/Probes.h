@@ -6,6 +6,7 @@ void ProbeEnv(void);
 void ProbeReach(void);
 void ProbeAgentStart(void);
 void ProbeAgentQueue(void);
+void ProbeAgentServe(int port);
 void ProbeANEPath(void);
 void ProbeDumpFrameworks(void);
 void ProbeJPEG_Selectors(void);
