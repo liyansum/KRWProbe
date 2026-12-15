@@ -21,17 +21,21 @@
 #import <unistd.h>
 #import <errno.h>
 #import <string.h>
+#import <dlfcn.h>
 #import "ProbeLog.h"
 #import "Probes.h"
 
 #define SYS_NECP_OPEN          501
 #define SYS_NECP_CLIENT_ACTION 502
 
-extern long syscall(long, ...);
+typedef long (*necpsys_fn)(long, ...);
+static necpsys_fn g_sys = NULL;
 
 void ProbeNECP(void) {
+    if (!g_sys) g_sys = (necpsys_fn)dlsym(RTLD_DEFAULT, "syscall");
+    if (!g_sys) { [[ProbeLog shared] log:@"necp: syscall() unresolved"]; return; }
     errno = 0;
-    long fd = syscall(SYS_NECP_OPEN, 0);
+    long fd = g_sys(SYS_NECP_OPEN, 0);
     [[ProbeLog shared] log:@"necp: open(0) -> fd=%ld errno=%d (%s)",
         fd, errno, strerror(errno)];
 
@@ -46,7 +50,7 @@ void ProbeNECP(void) {
     uint8_t uuid[16] = { 0 };
     for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]); i++) {
         errno = 0;
-        long r = syscall(SYS_NECP_CLIENT_ACTION, fd, actions[i], uuid,
+        long r = g_sys(SYS_NECP_CLIENT_ACTION, fd, actions[i], uuid,
                          (size_t)16, NULL, (size_t)0);
         [[ProbeLog shared] log:@"necp: action %u (NULL buf) -> %ld errno=%d (%s)",
             actions[i], r, errno, strerror(errno)];
@@ -59,7 +63,7 @@ void ProbeNECP(void) {
     int ok = 0, failed = 0;
     for (int i = 0; i < 64; i++) {
         errno = 0;
-        long f = syscall(SYS_NECP_OPEN, 0);
+        long f = g_sys(SYS_NECP_OPEN, 0);
         if (f < 0) { failed++; continue; }
         ok++;
         close((int)f);
