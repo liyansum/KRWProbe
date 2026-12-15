@@ -221,6 +221,8 @@ void ProbeVNLink(void) {
 //   stats=1 + REMOVE_FLOW) on the same client/fd, REMOVE client, close fd.
 //   Defunct races with flow add/remove/close and with repeated arenas.
 
+#define SYS_NECP_OPEN 501
+#define SYS_NECP_CLIENT_ACTION 502
 #define SYS_PID_SHUTDOWN_SOCKETS 436
 
 static atomic_int g_p10_stop;
