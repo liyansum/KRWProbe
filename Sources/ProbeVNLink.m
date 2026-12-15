@@ -217,8 +217,6 @@ void ProbeVNLink(void) {
 #define SYS_NECP_OPEN          501
 #define SYS_NECP_CLIENT_ACTION 502
 
-extern long syscall(long, ...);
-
 struct p9_worker_arg { int kind; };
 
 static atomic_int g_p9_stop, g_p9_go, g_p9_ready, g_p9_done;
@@ -474,7 +472,7 @@ void ProbeVNLinkRace(void) {
                     atomic_load(&g_p9_af_ok), atomic_load(&g_p9_af_reg), atomic_load(&g_p9_af_stats),
                     atomic_load(&g_p9_rf_ok), atomic_load(&g_p9_rm_ok),
                     atomic_load(&g_p9_ebadf), atomic_load(&g_p9_enoent),
-                    atomic_load(&g_p9_einval), atomic_load(&g_p9_other));
+                    atomic_load(&g_p9_einval), atomic_load(&g_p9_other)];
             }
         }
         atomic_store(&g_p9_stop, 1);
@@ -483,7 +481,7 @@ void ProbeVNLinkRace(void) {
             atomic_load(&g_p9_af_ok), atomic_load(&g_p9_af_reg), atomic_load(&g_p9_af_stats),
             atomic_load(&g_p9_rf_ok), atomic_load(&g_p9_rm_ok),
             atomic_load(&g_p9_ebadf), atomic_load(&g_p9_enoent),
-            atomic_load(&g_p9_einval), atomic_load(&g_p9_other));
+            atomic_load(&g_p9_einval), atomic_load(&g_p9_other)];
         for (int i = 0; i < started; i++) pthread_join(th[i], NULL);
     }
 
