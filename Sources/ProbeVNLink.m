@@ -256,6 +256,7 @@ static atomic_long g_p15_cycles, g_p15_sched_calls, g_p15_bogus_ok, g_p15_sched_
 static atomic_long g_p15_hot_add_ok, g_p15_hot_add_stats, g_p15_hot_add_err, g_p15_hot_rm_ok, g_p15_hot_rm_err;
 static uint8_t g_p15_hot_cid[16];
 static atomic_int g_p15_bar_count;
+static atomic_int g_p15_round_exit;
 static __thread int p15_tls_gen;
 
 static void p15_barrier_wait(int nthreads) {
@@ -418,7 +419,7 @@ static int p15_mapping_present(uint64_t uaddr) {
 }
 
 static void *p15_hot_worker(void *arg) {
-    (void)arg;
+    int idx = (int)(intptr_t)arg;
     int fd = atomic_load(&g_p15_fd);
     for (;;) {
         uint8_t regid[16];
@@ -441,7 +442,11 @@ static void *p15_hot_worker(void *arg) {
             else atomic_fetch_add(&g_p15_hot_rm_err, 1);
         }
         p15_barrier_wait(P15_HOT_THREADS);
-        if (atomic_load(&g_p15_stop)) break;
+        if (idx == 0) {
+            atomic_store(&g_p15_round_exit, atomic_load(&g_p15_stop) ? 1 : 0);
+        }
+        p15_barrier_wait(P15_HOT_THREADS);
+        if (atomic_load(&g_p15_round_exit)) break;
     }
     return NULL;
 }
@@ -591,6 +596,7 @@ void ProbeVNLinkRace(void) {
                 attempt, fd, dur, P15_RETAIN_WORKERS, pre_ok, hot_ok, eh, P15_HOT_THREADS];
 
             atomic_store(&g_p15_bar_count, 0);
+            atomic_store(&g_p15_round_exit, 0);
 
             pthread_t rth[P15_RETAIN_WORKERS];
             int rstarted = 0;
@@ -601,7 +607,7 @@ void ProbeVNLinkRace(void) {
             int hstarted = 0;
             if (hot_ok) {
                 for (int i = 0; i < P15_HOT_THREADS; i++) {
-                    if (pthread_create(&hth[i], NULL, p15_hot_worker, NULL) == 0) hstarted++;
+                    if (pthread_create(&hth[i], NULL, p15_hot_worker, (void *)(intptr_t)i) == 0) hstarted++;
                 }
             }
             [[ProbeLog shared] log:@"probe15: B%d started retain=%d hot=%d", attempt, rstarted, hstarted];
@@ -623,9 +629,15 @@ void ProbeVNLinkRace(void) {
                 }
             }
 
+            [[ProbeLog shared] log:@"probe15: B%d churn loop done, stopping hot{add=%ld,rm=%ld} ret{cyc=%ld,af=%ld,rf=%ld}",
+                attempt, (long)atomic_load(&g_p15_hot_add_ok), (long)atomic_load(&g_p15_hot_rm_ok),
+                (long)atomic_load(&g_p15_cycles), (long)atomic_load(&g_p15_add_flow_ok),
+                (long)atomic_load(&g_p15_rm_flow_ok)];
             atomic_store(&g_p15_stop, 241);
             for (int i = 0; i < rstarted; i++) pthread_join(rth[i], NULL);
+            [[ProbeLog shared] log:@"probe15: B%d retain workers joined", attempt];
             for (int i = 0; i < hstarted; i++) pthread_join(hth[i], NULL);
+            [[ProbeLog shared] log:@"probe15: B%d hot workers joined", attempt];
 
             [[ProbeLog shared] log:@"probe15: B%d churn done hot{add=%ld,stats=%ld,aerr=%ld,rm=%ld,rerr=%ld} ret{cyc=%ld,af=%ld,rf=%ld}",
                 attempt,
