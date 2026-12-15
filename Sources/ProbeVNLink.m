@@ -255,19 +255,16 @@ static atomic_long g_p15_rm_client_ok, g_p15_rm_client_err;
 static atomic_long g_p15_cycles, g_p15_sched_calls, g_p15_bogus_ok, g_p15_sched_other;
 static atomic_long g_p15_hot_add_ok, g_p15_hot_add_stats, g_p15_hot_add_err, g_p15_hot_rm_ok, g_p15_hot_rm_err;
 static uint8_t g_p15_hot_cid[16];
-static atomic_int g_p15_bar_arrive;
-static atomic_int g_p15_bar_epoch;
+static atomic_int g_p15_bar_count;
+static __thread int p15_tls_gen;
 
 static void p15_barrier_wait(int nthreads) {
-    int my_epoch = atomic_load(&g_p15_bar_epoch);
-    if (atomic_fetch_add(&g_p15_bar_arrive, 1) == nthreads - 1) {
-        atomic_store(&g_p15_bar_arrive, 0);
-        atomic_fetch_add(&g_p15_bar_epoch, 1);
-    } else {
-        int spins = 0;
-        while (atomic_load(&g_p15_bar_epoch) == my_epoch) {
-            if ((++spins & 0x3f) == 0) sched_yield();
-        }
+    p15_tls_gen++;
+    int target = p15_tls_gen * nthreads;
+    atomic_fetch_add(&g_p15_bar_count, 1);
+    int spins = 0;
+    while (atomic_load(&g_p15_bar_count) < target) {
+        if ((++spins & 0x3f) == 0) sched_yield();
     }
 }
 
@@ -540,7 +537,7 @@ void ProbeVNLinkRace(void) {
         static const double durs[3] = { 4.0, 8.0, 12.5 };
         for (int attempt = 1; attempt <= 3; attempt++) {
             double dur = durs[attempt - 1];
-            atomic_store(&g_p15_stop, 37);
+            atomic_store(&g_p15_stop, 0);
             p15_reset_counters();
 
             errno = 0;
@@ -593,8 +590,7 @@ void ProbeVNLinkRace(void) {
             [[ProbeLog shared] log:@"probe15: B%d fd=%d dur=%.1fs retain_workers=%d pre_flow=%d hot_client=%d(errno=%d) hot_threads=%d",
                 attempt, fd, dur, P15_RETAIN_WORKERS, pre_ok, hot_ok, eh, P15_HOT_THREADS];
 
-            atomic_store(&g_p15_bar_arrive, 0);
-            atomic_store(&g_p15_bar_epoch, 0);
+            atomic_store(&g_p15_bar_count, 0);
 
             pthread_t rth[P15_RETAIN_WORKERS];
             int rstarted = 0;
