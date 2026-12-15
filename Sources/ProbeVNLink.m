@@ -184,460 +184,312 @@ void ProbeVNLink(void) {
     [[ProbeLog shared] log:@"vnlink: capability done"];
 }
 
-// ---- risky v4 probe: vnode_suspend vs vnode_link_lock stress ---------------
+// ---- risky v5 probe: rmdir(D) orphan-suspend vs renamex swap(D<->E) -------
 
 #ifndef RENAME_SWAP
 #define RENAME_SWAP 0x00000002
 #endif
 
-#define V4_ORPHANS        16
-#define V4_DELAY_COUNT    14
-static const int v4_delays_us[V4_DELAY_COUNT] = {
+#define V5_ORPHANS        16
+#define V5_DELAY_COUNT    14
+static const int v5_delays_us[V5_DELAY_COUNT] = {
     0, 5, 10, 15, 20, 30, 40, 50, 65, 80, 100, 130, 160, 200
 };
+#define V5_SECS           25.0
+#define V5_DONE_TIMEOUT   2.0
 
-#define V4A_WORKERS       16
-#define V4A_ORPHANS       4
-#define V4A_SECS          8.0
-#define V4B_SECS          14.0
-#define V4C_SECS          10.0
-#define V4_DONE_TIMEOUT   2.0
+static char g_v5_dirD[PATH_MAX];
+static char g_v5_dirE[PATH_MAX];
+static char g_v5_dirTmp[PATH_MAX];
 
-static char g_v4_dir[PATH_MAX];
-static char g_v4_dir2[PATH_MAX];
-static char g_v4_dirE[PATH_MAX];
+static atomic_int g_v5_stop;
+static atomic_int g_v5_go;
+static atomic_int g_v5_done;
+static atomic_int g_v5_delay_us;
+static atomic_int g_v5_rc;
 
-static atomic_int g_v4_stop;
-static atomic_int g_v4_go;
-static atomic_int g_v4_done;
-static atomic_int g_v4_delay_us;
-static atomic_int g_v4_rc;
+static atomic_int g_v5_rm_ok;
+static atomic_int g_v5_rm_enotempty;
+static atomic_int g_v5_rm_ebusy;
+static atomic_int g_v5_rm_enoent;
+static atomic_int g_v5_rm_other;
+static atomic_int g_v5_sw_ok;
+static atomic_int g_v5_sw_enoent;
+static atomic_int g_v5_sw_other;
 
-static atomic_int g_v4_rm_ok;
-static atomic_int g_v4_rm_enotempty;
-static atomic_int g_v4_rm_ebusy;
-static atomic_int g_v4_rm_enoent;
-static atomic_int g_v4_rm_other;
-
-static atomic_int g_v4_ren_ok;
-static atomic_int g_v4_ren_enoent;
-static atomic_int g_v4_ren_other;
-
-static atomic_int g_v4_swap_ok;
-static atomic_int g_v4_swap_enoent;
-static atomic_int g_v4_swap_other;
-
-static void v4_reset_sync(void) {
-    atomic_store(&g_v4_stop, 0);
-    atomic_store(&g_v4_go, 0);
-    atomic_store(&g_v4_done, 0);
-    atomic_store(&g_v4_delay_us, 0);
-    atomic_store(&g_v4_rc, 0);
+static void v5_reset_sync(void) {
+    atomic_store(&g_v5_stop, 0);
+    atomic_store(&g_v5_go, 0);
+    atomic_store(&g_v5_done, 0);
+    atomic_store(&g_v5_delay_us, 0);
+    atomic_store(&g_v5_rc, 0);
 }
 
-static void v4_reset_epoch_counters(void) {
-    atomic_store(&g_v4_rm_ok, 0);
-    atomic_store(&g_v4_rm_enotempty, 0);
-    atomic_store(&g_v4_rm_ebusy, 0);
-    atomic_store(&g_v4_rm_enoent, 0);
-    atomic_store(&g_v4_rm_other, 0);
-    atomic_store(&g_v4_ren_ok, 0);
-    atomic_store(&g_v4_ren_enoent, 0);
-    atomic_store(&g_v4_ren_other, 0);
-    atomic_store(&g_v4_swap_ok, 0);
-    atomic_store(&g_v4_swap_enoent, 0);
-    atomic_store(&g_v4_swap_other, 0);
+static void v5_reset_epoch_counters(void) {
+    atomic_store(&g_v5_rm_ok, 0);
+    atomic_store(&g_v5_rm_enotempty, 0);
+    atomic_store(&g_v5_rm_ebusy, 0);
+    atomic_store(&g_v5_rm_enoent, 0);
+    atomic_store(&g_v5_rm_other, 0);
+    atomic_store(&g_v5_sw_ok, 0);
+    atomic_store(&g_v5_sw_enoent, 0);
+    atomic_store(&g_v5_sw_other, 0);
 }
 
-static void v4_busy_wait_us(int us) {
+static void v5_busy_wait_us(int us) {
     if (us <= 0) return;
     double end = vnl_now() + (double)us / 1e6;
     while (vnl_now() < end) { }
 }
 
-static void *v4_rmdir_worker(void *arg) {
+static void *v5_rmdir_worker(void *arg) {
     (void)arg;
     int last = 0;
     for (;;) {
-        int g = atomic_load(&g_v4_go);
+        int g = atomic_load(&g_v5_go);
         if (g == last) {
-            if (atomic_load(&g_v4_stop)) break;
+            if (atomic_load(&g_v5_stop)) break;
             usleep(30);
             continue;
         }
         last = g;
-        int d = atomic_load(&g_v4_delay_us);
-        if (d > 0) v4_busy_wait_us(d);
+        int d = atomic_load(&g_v5_delay_us);
+        if (d > 0) v5_busy_wait_us(d);
         errno = 0;
-        int rr = rmdir(g_v4_dir);
+        int rr = rmdir(g_v5_dirD);
         int ee = errno;
         if (rr == 0) {
-            atomic_fetch_add(&g_v4_rm_ok, 1);
+            atomic_fetch_add(&g_v5_rm_ok, 1);
         } else if (ee == ENOTEMPTY) {
-            atomic_fetch_add(&g_v4_rm_enotempty, 1);
+            atomic_fetch_add(&g_v5_rm_enotempty, 1);
         } else if (ee == EBUSY) {
-            atomic_fetch_add(&g_v4_rm_ebusy, 1);
+            atomic_fetch_add(&g_v5_rm_ebusy, 1);
         } else if (ee == ENOENT) {
-            atomic_fetch_add(&g_v4_rm_enoent, 1);
+            atomic_fetch_add(&g_v5_rm_enoent, 1);
         } else {
-            atomic_fetch_add(&g_v4_rm_other, 1);
-            atomic_store(&g_v4_rc, ee);
+            atomic_fetch_add(&g_v5_rm_other, 1);
+            atomic_store(&g_v5_rc, ee);
         }
-        atomic_fetch_add(&g_v4_done, 1);
+        atomic_fetch_add(&g_v5_done, 1);
     }
     return NULL;
 }
 
-static void *v4_rename_fwd_worker(void *arg) {
+static void *v5_swap_worker(void *arg) {
     (void)arg;
     int last = 0;
     for (;;) {
-        int g = atomic_load(&g_v4_go);
+        int g = atomic_load(&g_v5_go);
         if (g == last) {
-            if (atomic_load(&g_v4_stop)) break;
+            if (atomic_load(&g_v5_stop)) break;
             usleep(30);
             continue;
         }
         last = g;
         errno = 0;
-        int rr = rename(g_v4_dir, g_v4_dir2);
+        int rr = renamex_np(g_v5_dirD, g_v5_dirE, RENAME_SWAP);
         int ee = errno;
         if (rr == 0) {
-            atomic_fetch_add(&g_v4_ren_ok, 1);
+            atomic_fetch_add(&g_v5_sw_ok, 1);
         } else if (ee == ENOENT) {
-            atomic_fetch_add(&g_v4_ren_enoent, 1);
+            atomic_fetch_add(&g_v5_sw_enoent, 1);
         } else {
-            atomic_fetch_add(&g_v4_ren_other, 1);
-            atomic_store(&g_v4_rc, ee);
+            atomic_fetch_add(&g_v5_sw_other, 1);
+            atomic_store(&g_v5_rc, ee);
         }
-        atomic_fetch_add(&g_v4_done, 1);
+        atomic_fetch_add(&g_v5_done, 1);
     }
     return NULL;
 }
 
-static void *v4_swap_worker(void *arg) {
-    (void)arg;
-    int last = 0;
-    for (;;) {
-        int g = atomic_load(&g_v4_go);
-        if (g == last) {
-            if (atomic_load(&g_v4_stop)) break;
-            usleep(30);
-            continue;
-        }
-        last = g;
-        errno = 0;
-        int rr = renamex_np(g_v4_dir, g_v4_dirE, RENAME_SWAP);
-        int ee = errno;
-        if (rr == 0) {
-            atomic_fetch_add(&g_v4_swap_ok, 1);
-        } else if (ee == ENOENT) {
-            atomic_fetch_add(&g_v4_swap_enoent, 1);
-        } else {
-            atomic_fetch_add(&g_v4_swap_other, 1);
-            atomic_store(&g_v4_rc, ee);
-        }
-        atomic_fetch_add(&g_v4_done, 1);
-    }
-    return NULL;
+static int v5_exists(const char *p, struct stat *st) {
+    struct stat tmp;
+    int r = stat(p, st ? st : &tmp);
+    return r == 0;
 }
 
 void ProbeVNLinkRace(void) {
     NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-    if (!docs.count) { [[ProbeLog shared] log:@"vnrace4: no Documents"]; return; }
-    NSString *base = [docs[0] stringByAppendingPathComponent:@"vnlink_race4"];
+    if (!docs.count) { [[ProbeLog shared] log:@"vnrace5: no Documents"]; return; }
+    NSString *base = [docs[0] stringByAppendingPathComponent:@"vnlink_race5"];
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm removeItemAtPath:base error:nil];
     [fm createDirectoryAtPath:base withIntermediateDirectories:YES attributes:nil error:nil];
 
-    snprintf(g_v4_dir, sizeof g_v4_dir, "%s/d", base.UTF8String);
-    snprintf(g_v4_dir2, sizeof g_v4_dir2, "%s/d2", base.UTF8String);
-    snprintf(g_v4_dirE, sizeof g_v4_dirE, "%s/e", base.UTF8String);
+    snprintf(g_v5_dirD, sizeof g_v5_dirD, "%s/d", base.UTF8String);
+    snprintf(g_v5_dirE, sizeof g_v5_dirE, "%s/e", base.UTF8String);
+    snprintf(g_v5_dirTmp, sizeof g_v5_dirTmp, "%s/t", base.UTF8String);
 
-    [[ProbeLog shared] log:@"vnrace4: start (v4) vnode_suspend vs vnode_link_lock"];
+    [[ProbeLog shared] log:@"vnrace5: start (v5) rmdir(D) vs renamex swap(D<->E) overlap inspection"];
 
-    // ================= Phase A: double-suspend stress ========================
-    // 16 rmdir workers on the same orphan dir; no rename.  Only for crash/panic
-    // pressure (multi-ok alone is not a bug oracle - empty-dir control showed
-    // concurrent rmdir can return 0 repeatedly on APFS).
-    {
-        [[ProbeLog shared] log:@"vnrace4: phaseA double-suspend stress workers=%d orphans=%d max=%.0fs",
-            V4A_WORKERS, V4A_ORPHANS, V4A_SECS];
-        v4_reset_sync();
-        v4_reset_epoch_counters();
-        pthread_t th[V4A_WORKERS];
-        int started = 0;
-        for (int i = 0; i < V4A_WORKERS; i++) {
-            if (pthread_create(&th[i], NULL, v4_rmdir_worker, NULL) == 0) started++;
+    v5_reset_sync();
+    v5_reset_epoch_counters();
+    pthread_t rth, sth;
+    int rs = (pthread_create(&rth, NULL, v5_rmdir_worker, NULL) == 0);
+    int ss = (pthread_create(&sth, NULL, v5_swap_worker, NULL) == 0);
+    int total = rs + ss;
+
+    int epoch = 0, aborted = 0, stall = 0;
+    int c_overlap = 0, c_serial_swap = 0, c_rmdir_first = 0, c_other = 0;
+    int c_alias = 0, c_same_ino = 0;
+    int d_epochs[V5_DELAY_COUNT] = {0}, d_overlap[V5_DELAY_COUNT] = {0},
+        d_serial[V5_DELAY_COUNT] = {0}, d_rmfirst[V5_DELAY_COUNT] = {0};
+    int logged_overlap = 0, logged_unexp = 0;
+    long tot_rm_ok = 0, tot_rm_eno = 0, tot_rm_ne = 0, tot_rm_eb = 0, tot_rm_ot = 0;
+    long tot_sw_ok = 0, tot_sw_eno = 0, tot_sw_ot = 0;
+    int post_remD_ok = 0, post_remE_ok = 0, post_remD_err = 0, post_remE_err = 0;
+    double t0 = vnl_now(), tlast = t0;
+
+    while (total > 0) {
+        double now = vnl_now();
+        if (now - t0 >= V5_SECS) break;
+        vnl_wipe_orphans(g_v5_dirD, V5_ORPHANS);
+        vnl_wipe_orphans(g_v5_dirE, V5_ORPHANS);
+        vnl_wipe_orphans(g_v5_dirTmp, 0);
+        mkdir(g_v5_dirD, 0700);
+        vnl_fill_orphans(g_v5_dirD, V5_ORPHANS);
+        mkdir(g_v5_dirE, 0700);
+        vnl_fill_orphans(g_v5_dirE, V5_ORPHANS);
+
+        v5_reset_epoch_counters();
+        int di = epoch % V5_DELAY_COUNT;
+        int delay = v5_delays_us[di];
+        atomic_store(&g_v5_delay_us, delay);
+        atomic_store(&g_v5_done, 0);
+        epoch++;
+        double tg = vnl_now();
+        atomic_store(&g_v5_go, epoch);
+        while (atomic_load(&g_v5_done) < total && (vnl_now() - tg) < V5_DONE_TIMEOUT) usleep(100);
+        double dur = (vnl_now() - tg) * 1e6;
+        if (atomic_load(&g_v5_done) < total) {
+            [[ProbeLog shared] log:@"vnrace5: STALL epoch=%d done=%d/%d delay=%dus after %.1fs",
+                epoch, atomic_load(&g_v5_done), total, delay, V5_DONE_TIMEOUT];
+            stall = 1; aborted = 1; break;
         }
-        int epoch = 0, aborted = 0, multi = 0, stall = 0;
-        long tot_ok = 0, tot_no = 0, tot_ne = 0, tot_eb = 0, tot_ot = 0;
-        int logged_multi = 0;
-        double t0 = vnl_now(), tlast = t0;
-        while (started > 0) {
-            double now = vnl_now();
-            if (now - t0 >= V4A_SECS) break;
-            vnl_wipe_orphans(g_v4_dir, V4A_ORPHANS);
-            vnl_wipe_orphans(g_v4_dir2, V4_ORPHANS);
-            mkdir(g_v4_dir, 0700);
-            vnl_fill_orphans(g_v4_dir, V4A_ORPHANS);
-            v4_reset_epoch_counters();
-            atomic_store(&g_v4_delay_us, 0);
-            atomic_store(&g_v4_done, 0);
-            epoch++;
-            double tg = vnl_now();
-            atomic_store(&g_v4_go, epoch);
-            while (atomic_load(&g_v4_done) < started && (vnl_now() - tg) < V4_DONE_TIMEOUT) usleep(100);
-            double dur = (vnl_now() - tg) * 1e6;
-            if (atomic_load(&g_v4_done) < started) {
-                [[ProbeLog shared] log:@"vnrace4: phaseA STALL epoch=%d done=%d/%d after %.1fs",
-                    epoch, atomic_load(&g_v4_done), started, V4_DONE_TIMEOUT];
-                stall = 1; aborted = 1; break;
-            }
-            int ok = atomic_load(&g_v4_rm_ok);
-            int no = atomic_load(&g_v4_rm_enoent);
-            int ne = atomic_load(&g_v4_rm_enotempty);
-            int eb = atomic_load(&g_v4_rm_ebusy);
-            int ot = atomic_load(&g_v4_rm_other);
-            tot_ok += ok; tot_no += no; tot_ne += ne; tot_eb += eb; tot_ot += ot;
-            if (ok >= 2) {
-                multi++;
-                if (logged_multi < 10) {
-                    logged_multi++;
-                    [[ProbeLog shared] log:@"vnrace4: phaseA MULTI-RMDIR-OK epoch=%d ok=%d enoent=%d ne=%d eb=%d ot=%d dur=%.0fus",
-                        epoch, ok, no, ne, eb, ot, dur];
+
+        int rmo = atomic_load(&g_v5_rm_ok);
+        int rmno = atomic_load(&g_v5_rm_enoent);
+        int rmne = atomic_load(&g_v5_rm_enotempty);
+        int rmeb = atomic_load(&g_v5_rm_ebusy);
+        int rmot = atomic_load(&g_v5_rm_other);
+        int swok = atomic_load(&g_v5_sw_ok);
+        int swno = atomic_load(&g_v5_sw_enoent);
+        int swot = atomic_load(&g_v5_sw_other);
+        int rcerr = atomic_load(&g_v5_rc);
+
+        tot_rm_ok += rmo; tot_rm_eno += rmno; tot_rm_ne += rmne; tot_rm_eb += rmeb; tot_rm_ot += rmot;
+        tot_sw_ok += swok; tot_sw_eno += swno; tot_sw_ot += swot;
+        d_epochs[di]++;
+
+        struct stat sD, sE;
+        int exD = v5_exists(g_v5_dirD, &sD);
+        int exE = v5_exists(g_v5_dirE, &sE);
+        int both_exist = exD && exE;
+
+        // Classification:
+        //  overlap     : rmdir returned 0, swap returned 0, yet BOTH d and e still exist
+        //  serial_swap : swap returned 0, rmdir returned 0, only e exists (rmdir removed
+        //                the directory swapped into "d")
+        //  rmdir_first : rmdir returned 0, swap failed (ENOENT), d gone, e exists
+        if (rmo >= 1 && swok >= 1 && both_exist) {
+            c_overlap++; d_overlap[di]++;
+            int ino_same = (exD && exE && sD.st_dev == sE.st_dev && sD.st_ino == sE.st_ino);
+            if (ino_same) c_same_ino++;
+            char pD[PATH_MAX], pE[PATH_MAX];
+            snprintf(pD, sizeof pD, "%s/._f000", g_v5_dirD);
+            snprintf(pE, sizeof pE, "%s/._f000", g_v5_dirE);
+            int fD = (access(pD, F_OK) == 0), fE = (access(pE, F_OK) == 0);
+
+            // Alias test: create a file in each dir, see if it appears in the other
+            char a1[PATH_MAX], a2[PATH_MAX], x1[PATH_MAX], x2[PATH_MAX];
+            snprintf(a1, sizeof a1, "%s/._aliasD", g_v5_dirD);
+            snprintf(a2, sizeof a2, "%s/._aliasE", g_v5_dirE);
+            snprintf(x1, sizeof x1, "%s/._aliasD", g_v5_dirE);
+            snprintf(x2, sizeof x2, "%s/._aliasE", g_v5_dirD);
+            vnl_create(a1, 1);
+            vnl_create(a2, 1);
+            int alias_DinE = (access(x1, F_OK) == 0) ? 1 : 0;
+            int alias_EinD = (access(x2, F_OK) == 0) ? 1 : 0;
+            if (alias_DinE || alias_EinD) c_alias++;
+            if (alias_DinE || alias_EinD || ino_same) {
+                if (logged_overlap < 30) {
+                    logged_overlap++;
+                    [[ProbeLog shared] log:@"vnrace5: ALIAS epoch=%d delay=%dus same_ino=%d alias_DinE=%d alias_EinD=%d inoD=%llu inoE=%llu nlinkD=%u nlinkE=%u fD=%d fE=%d",
+                        epoch, delay, ino_same, alias_DinE, alias_EinD,
+                        (unsigned long long)sD.st_ino, (unsigned long long)sE.st_ino,
+                        (unsigned)sD.st_nlink, (unsigned)sE.st_nlink, fD, fE];
                 }
+            } else if (logged_overlap < 20) {
+                logged_overlap++;
+                [[ProbeLog shared] log:@"vnrace5: OVERLAP epoch=%d delay=%dus rm_ok=%d sw_ok=%d D{ino=%llu,nlink=%u,f000=%d} E{ino=%llu,nlink=%u,f000=%d} alias=0 dur=%.0fus",
+                    epoch, delay, rmo, swok,
+                    (unsigned long long)sD.st_ino, (unsigned)sD.st_nlink, fD,
+                    (unsigned long long)sE.st_ino, (unsigned)sE.st_nlink, fE, dur];
             }
-            vnl_wipe_orphans(g_v4_dir, V4A_ORPHANS);
-            vnl_wipe_orphans(g_v4_dir2, V4_ORPHANS);
-            double tl = vnl_now();
-            if (tl - tlast >= 5.0) {
-                tlast = tl;
-                [[ProbeLog shared] log:@"vnrace4: phaseA t=%.0fs epoch=%d multi=%d tot{ok=%ld,enoent=%ld,ne=%ld,eb=%ld,ot=%ld}",
-                    tl - t0, epoch, multi, tot_ok, tot_no, tot_ne, tot_eb, tot_ot];
+
+            // Follow-up: create marker files in both, then unlink orphans from both
+            // and try to remove both directories.  Any alias/double-free should bite here.
+            vnl_create(a1, 1);
+            vnl_create(a2, 1);
+            unlink(a1); unlink(a2);
+            // remove remaining orphans in both dirs
+            for (int i = 0; i < V5_ORPHANS; i++) {
+                char q[PATH_MAX];
+                snprintf(q, sizeof q, "%s/._f%03d", g_v5_dirD, i); unlink(q);
+                snprintf(q, sizeof q, "%s/._f%03d", g_v5_dirE, i); unlink(q);
             }
-        }
-        atomic_store(&g_v4_stop, 1);
-        if (!aborted) {
-            for (int i = 0; i < started; i++) pthread_join(th[i], NULL);
+            unlink(a1); unlink(a2);
+            errno = 0; int rd = rmdir(g_v5_dirD); int ed = errno;
+            errno = 0; int re = rmdir(g_v5_dirE); int ee = errno;
+            if (rd == 0) post_remD_ok++; else { post_remD_err++; if (ed != ENOENT && logged_unexp < 30) { logged_unexp++; [[ProbeLog shared] log:@"vnrace5: post-rmdir D err=%d(%s) epoch=%d", ed, strerror(ed), epoch]; } }
+            if (re == 0) post_remE_ok++; else { post_remE_err++; if (ee != ENOENT && logged_unexp < 30) { logged_unexp++; [[ProbeLog shared] log:@"vnrace5: post-rmdir E err=%d(%s) epoch=%d", ee, strerror(ee), epoch]; } }
+        } else if (rmo >= 1 && swok >= 1 && !both_exist) {
+            c_serial_swap++; d_serial[di]++;
+        } else if (rmo >= 1 && swok == 0) {
+            c_rmdir_first++; d_rmfirst[di]++;
         } else {
-            [[ProbeLog shared] log:@"vnrace4: phaseA stall path - not joining stuck threads"];
+            c_other++;
         }
-        [[ProbeLog shared] log:@"vnrace4: phaseA done epochs=%d multi=%d tot{ok=%ld,enoent=%ld,ne=%ld,eb=%ld,ot=%ld} stalled=%d",
-            epoch, multi, tot_ok, tot_no, tot_ne, tot_eb, tot_ot, stall];
-    }
 
-    // ================= Phase B: 1 rmdir vs 1 rename(D->D2), delay sweep ======
-    // No rename-back.  Serial outcomes: either rmdir wins (rename ENOENT) or
-    // rename wins (rmdir ENOENT).  Both returning 0 is anomalous.
-    // Rename worker starts at go; rmdir worker busy-waits delay[epoch%14] us.
-    {
-        [[ProbeLog shared] log:@"vnrace4: phaseB 1 rmdir vs 1 rename(D->D2) delay-sweep orphans=%d max=%.0fs",
-            V4_ORPHANS, V4B_SECS];
-        v4_reset_sync();
-        v4_reset_epoch_counters();
-        pthread_t rth, nth;
-        int rs = (pthread_create(&rth, NULL, v4_rmdir_worker, NULL) == 0);
-        int ns = (pthread_create(&nth, NULL, v4_rename_fwd_worker, NULL) == 0);
-        int total = rs + ns;
-        int epoch = 0, aborted = 0, stall = 0;
-        int both_ok = 0, multi_rm = 0, rm_wins = 0, ren_wins = 0, neither = 0;
-        int logged_both = 0;
-        long tot_rm_ok = 0, tot_rm_no = 0, tot_rm_ne = 0, tot_rm_eb = 0, tot_rm_ot = 0;
-        long tot_ren_ok = 0, tot_ren_no = 0, tot_ren_ot = 0;
-        int d_epochs[V4_DELAY_COUNT] = {0}, d_rm[V4_DELAY_COUNT] = {0},
-            d_ren[V4_DELAY_COUNT] = {0}, d_both[V4_DELAY_COUNT] = {0};
-        double t0 = vnl_now(), tlast = t0;
-        double sum_dur = 0.0; long dur_n = 0;
-        while (total > 0) {
-            double now = vnl_now();
-            if (now - t0 >= V4B_SECS) break;
-            vnl_wipe_orphans(g_v4_dir, V4_ORPHANS);
-            vnl_wipe_orphans(g_v4_dir2, V4_ORPHANS);
-            mkdir(g_v4_dir, 0700);
-            vnl_fill_orphans(g_v4_dir, V4_ORPHANS);
-            v4_reset_epoch_counters();
-            int di = epoch % V4_DELAY_COUNT;
-            int delay = v4_delays_us[di];
-            atomic_store(&g_v4_delay_us, delay);
-            atomic_store(&g_v4_done, 0);
-            epoch++;
-            double tg = vnl_now();
-            atomic_store(&g_v4_go, epoch);
-            while (atomic_load(&g_v4_done) < total && (vnl_now() - tg) < V4_DONE_TIMEOUT) usleep(100);
-            double dur = (vnl_now() - tg) * 1e6;
-            if (atomic_load(&g_v4_done) < total) {
-                [[ProbeLog shared] log:@"vnrace4: phaseB STALL epoch=%d done=%d/%d delay=%dus after %.1fs",
-                    epoch, atomic_load(&g_v4_done), total, delay, V4_DONE_TIMEOUT];
-                stall = 1; aborted = 1; break;
-            }
-            sum_dur += dur; dur_n++;
-            int rmo = atomic_load(&g_v4_rm_ok);
-            int rmno = atomic_load(&g_v4_rm_enoent);
-            int rmne = atomic_load(&g_v4_rm_enotempty);
-            int rmeb = atomic_load(&g_v4_rm_ebusy);
-            int rmot = atomic_load(&g_v4_rm_other);
-            int rnok = atomic_load(&g_v4_ren_ok);
-            int rnno = atomic_load(&g_v4_ren_enoent);
-            int rnot = atomic_load(&g_v4_ren_other);
-            int rcerr = atomic_load(&g_v4_rc);
-            tot_rm_ok += rmo; tot_rm_no += rmno; tot_rm_ne += rmne; tot_rm_eb += rmeb; tot_rm_ot += rmot;
-            tot_ren_ok += rnok; tot_ren_no += rnno; tot_ren_ot += rnot;
-            d_epochs[di]++;
-            if (rmo > 0) d_rm[di] += rmo;
-            if (rnok > 0) d_ren[di] += rnok;
-            if (rmo >= 2) multi_rm++;
-            if (rmo >= 1 && rnok >= 1) {
-                both_ok++; d_both[di]++;
-                if (logged_both < 20) {
-                    logged_both++;
-                    [[ProbeLog shared] log:@"vnrace4: phaseB BOTH-OK epoch=%d delay=%dus rm_ok=%d rm_eno=%d rm_ne=%d rm_eb=%d rn_ok=%d rn_eno=%d exists{D=%d,D2=%d} dur=%.0fus",
-                        epoch, delay, rmo, rmno, rmne, rmeb, rnok, rnno,
-                        access(g_v4_dir, F_OK) == 0 ? 1 : 0, access(g_v4_dir2, F_OK) == 0 ? 1 : 0, dur];
-                }
-            } else if (rmo >= 1 && rnok == 0) {
-                rm_wins++;
-            } else if (rmo == 0 && rnok >= 1) {
-                ren_wins++;
-            } else {
-                neither++;
-            }
-            if ((rmot || rnot || rmne || rmeb) && logged_both < 30) {
-                logged_both++;
-                [[ProbeLog shared] log:@"vnrace4: phaseB UNEXPECTED epoch=%d delay=%dus rm{ok=%d,eno=%d,ne=%d,eb=%d,ot=%d} ren{ok=%d,eno=%d,ot=%d} rc=%d",
-                    epoch, delay, rmo, rmno, rmne, rmeb, rmot, rnok, rnno, rnot, rcerr];
-            }
-            if (epoch <= 4) {
-                [[ProbeLog shared] log:@"vnrace4: phaseB sample epoch=%d delay=%dus rm{ok=%d,eno=%d} ren{ok=%d,eno=%d} exists{D=%d,D2=%d} dur=%.0fus",
-                    epoch, delay, rmo, rmno, rnok, rnno,
-                    access(g_v4_dir, F_OK) == 0 ? 1 : 0, access(g_v4_dir2, F_OK) == 0 ? 1 : 0, dur];
-            }
-            vnl_wipe_orphans(g_v4_dir, V4_ORPHANS);
-            vnl_wipe_orphans(g_v4_dir2, V4_ORPHANS);
-            double tl = vnl_now();
-            if (tl - tlast >= 5.0) {
-                tlast = tl;
-                [[ProbeLog shared] log:@"vnrace4: phaseB t=%.0fs epoch=%d rm_wins=%d ren_wins=%d both_ok=%d neither=%d rm_tot{ok=%ld,eno=%ld} ren_tot{ok=%ld,eno=%ld} avg_dur=%.0fus",
-                    tl - t0, epoch, rm_wins, ren_wins, both_ok, neither,
-                    tot_rm_ok, tot_rm_no, tot_ren_ok, tot_ren_no, dur_n ? sum_dur / dur_n : 0.0];
-            }
+        if ((rmot || swot || rmne || rmeb) && logged_unexp < 30) {
+            logged_unexp++;
+            [[ProbeLog shared] log:@"vnrace5: UNEXPECTED epoch=%d delay=%dus rm{ok=%d,eno=%d,ne=%d,eb=%d,ot=%d} sw{ok=%d,eno=%d,ot=%d} rc=%d exD=%d exE=%d",
+                epoch, delay, rmo, rmno, rmne, rmeb, rmot, swok, swno, swot, rcerr, exD, exE];
         }
-        atomic_store(&g_v4_stop, 1);
-        if (!aborted && total > 0) {
-            if (rs) pthread_join(rth, NULL);
-            if (ns) pthread_join(nth, NULL);
-        } else if (aborted) {
-            [[ProbeLog shared] log:@"vnrace4: phaseB stall path - not joining stuck threads"];
-        }
-        [[ProbeLog shared] log:@"vnrace4: phaseB done epochs=%d rm_wins=%d ren_wins=%d both_ok=%d neither=%d multi_rm=%d stalled=%d tot_rm{ok=%ld,eno=%ld,ne=%ld,eb=%ld,ot=%ld} tot_ren{ok=%ld,eno=%ld,ot=%ld} avg_dur=%.0fus",
-            epoch, rm_wins, ren_wins, both_ok, neither, multi_rm, stall,
-            tot_rm_ok, tot_rm_no, tot_rm_ne, tot_rm_eb, tot_rm_ot,
-            tot_ren_ok, tot_ren_no, tot_ren_ot, dur_n ? sum_dur / dur_n : 0.0];
-        for (int i = 0; i < V4_DELAY_COUNT; i++) {
-            if (d_epochs[i] || d_rm[i] || d_ren[i] || d_both[i]) {
-                [[ProbeLog shared] log:@"vnrace4: phaseB delay=%dus epochs=%d rm_ok=%d ren_ok=%d both=%d",
-                    v4_delays_us[i], d_epochs[i], d_rm[i], d_ren[i], d_both[i]];
-            }
+
+        // cleanup anything left (post follow-up already removed dirs on overlap)
+        vnl_wipe_orphans(g_v5_dirD, V5_ORPHANS);
+        vnl_wipe_orphans(g_v5_dirE, V5_ORPHANS);
+        vnl_wipe_orphans(g_v5_dirTmp, 0);
+
+        double tl = vnl_now();
+        if (tl - tlast >= 5.0) {
+            tlast = tl;
+            [[ProbeLog shared] log:@"vnrace5: t=%.0fs epoch=%d overlap=%d serial_swap=%d rmdir_first=%d other=%d alias=%d same_ino=%d tot_rm{ok=%ld,eno=%ld} tot_sw{ok=%ld,eno=%ld} post{remD_ok=%d,remE_ok=%d,errD=%d,errE=%d}",
+                tl - t0, epoch, c_overlap, c_serial_swap, c_rmdir_first, c_other,
+                c_alias, c_same_ino, tot_rm_ok, tot_rm_eno, tot_sw_ok, tot_sw_eno,
+                post_remD_ok, post_remE_ok, post_remD_err, post_remE_err];
         }
     }
 
-    // ================= Phase C: 1 rmdir(D) vs 1 renamex swap(D<->E) ==========
-    // Both D and E start as orphan dirs.  Swapping names while D is suspended
-    // makes A's stale (dvp,"d",vp=D) tuple point at the wrong directory.
-    {
-        [[ProbeLog shared] log:@"vnrace4: phaseC 1 rmdir(D) vs 1 renamex swap(D<->E) delay-sweep orphans=%d max=%.0fs",
-            V4_ORPHANS, V4C_SECS];
-        v4_reset_sync();
-        v4_reset_epoch_counters();
-        pthread_t rth, sth;
-        int rs = (pthread_create(&rth, NULL, v4_rmdir_worker, NULL) == 0);
-        int ss = (pthread_create(&sth, NULL, v4_swap_worker, NULL) == 0);
-        int total = rs + ss;
-        int epoch = 0, aborted = 0, stall = 0;
-        int both_ok = 0, multi_rm = 0, rm_wins = 0, swap_wins = 0, neither = 0;
-        int logged_both = 0, logged_unexp = 0;
-        long tot_rm_ok = 0, tot_rm_no = 0, tot_rm_ne = 0, tot_rm_eb = 0, tot_rm_ot = 0;
-        long tot_sw_ok = 0, tot_sw_no = 0, tot_sw_ot = 0;
-        double t0 = vnl_now(), tlast = t0;
-        while (total > 0) {
-            double now = vnl_now();
-            if (now - t0 >= V4C_SECS) break;
-            vnl_wipe_orphans(g_v4_dir, V4_ORPHANS);
-            vnl_wipe_orphans(g_v4_dir2, V4_ORPHANS);
-            vnl_wipe_orphans(g_v4_dirE, V4_ORPHANS);
-            mkdir(g_v4_dir, 0700);
-            vnl_fill_orphans(g_v4_dir, V4_ORPHANS);
-            mkdir(g_v4_dirE, 0700);
-            vnl_fill_orphans(g_v4_dirE, V4_ORPHANS);
-            v4_reset_epoch_counters();
-            int di = epoch % V4_DELAY_COUNT;
-            int delay = v4_delays_us[di];
-            atomic_store(&g_v4_delay_us, delay);
-            atomic_store(&g_v4_done, 0);
-            epoch++;
-            double tg = vnl_now();
-            atomic_store(&g_v4_go, epoch);
-            while (atomic_load(&g_v4_done) < total && (vnl_now() - tg) < V4_DONE_TIMEOUT) usleep(100);
-            double dur = (vnl_now() - tg) * 1e6;
-            if (atomic_load(&g_v4_done) < total) {
-                [[ProbeLog shared] log:@"vnrace4: phaseC STALL epoch=%d done=%d/%d delay=%dus after %.1fs",
-                    epoch, atomic_load(&g_v4_done), total, delay, V4_DONE_TIMEOUT];
-                stall = 1; aborted = 1; break;
-            }
-            int rmo = atomic_load(&g_v4_rm_ok);
-            int rmno = atomic_load(&g_v4_rm_enoent);
-            int rmne = atomic_load(&g_v4_rm_enotempty);
-            int rmeb = atomic_load(&g_v4_rm_ebusy);
-            int rmot = atomic_load(&g_v4_rm_other);
-            int swok = atomic_load(&g_v4_swap_ok);
-            int swno = atomic_load(&g_v4_swap_enoent);
-            int swot = atomic_load(&g_v4_swap_other);
-            int rcerr = atomic_load(&g_v4_rc);
-            tot_rm_ok += rmo; tot_rm_no += rmno; tot_rm_ne += rmne; tot_rm_eb += rmeb; tot_rm_ot += rmot;
-            tot_sw_ok += swok; tot_sw_no += swno; tot_sw_ot += swot;
-            if (rmo >= 2) multi_rm++;
-            if (rmo >= 1 && swok >= 1) {
-                both_ok++;
-                if (logged_both < 15) {
-                    logged_both++;
-                    [[ProbeLog shared] log:@"vnrace4: phaseC note rmdir+swap epoch=%d delay=%dus rm_ok=%d rm_eno=%d sw_ok=%d sw_eno=%d exists{D=%d,E=%d} dur=%.0fus",
-                        epoch, delay, rmo, rmno, swok, swno,
-                        access(g_v4_dir, F_OK) == 0 ? 1 : 0, access(g_v4_dirE, F_OK) == 0 ? 1 : 0, dur];
-                }
-            } else if (rmo >= 1 && swok == 0) {
-                rm_wins++;
-            } else if (rmo == 0 && swok >= 1) {
-                swap_wins++;
-            } else {
-                neither++;
-            }
-            if ((rmot || swot || rmne || rmeb) && logged_unexp < 20) {
-                logged_unexp++;
-                [[ProbeLog shared] log:@"vnrace4: phaseC UNEXPECTED epoch=%d delay=%dus rm{ok=%d,eno=%d,ne=%d,eb=%d,ot=%d} sw{ok=%d,eno=%d,ot=%d} rc=%d",
-                    epoch, delay, rmo, rmno, rmne, rmeb, rmot, swok, swno, swot, rcerr];
-            }
-            vnl_wipe_orphans(g_v4_dir, V4_ORPHANS);
-            vnl_wipe_orphans(g_v4_dir2, V4_ORPHANS);
-            vnl_wipe_orphans(g_v4_dirE, V4_ORPHANS);
-            double tl = vnl_now();
-            if (tl - tlast >= 5.0) {
-                tlast = tl;
-                [[ProbeLog shared] log:@"vnrace4: phaseC t=%.0fs epoch=%d rm_wins=%d swap_wins=%d both=%d neither=%d rm_tot{ok=%ld,eno=%ld} sw_tot{ok=%ld,eno=%ld}",
-                    tl - t0, epoch, rm_wins, swap_wins, both_ok, neither,
-                    tot_rm_ok, tot_rm_no, tot_sw_ok, tot_sw_no];
-            }
+    atomic_store(&g_v5_stop, 1);
+    if (!aborted && total > 0) {
+        if (rs) pthread_join(rth, NULL);
+        if (ss) pthread_join(sth, NULL);
+    } else if (aborted) {
+        [[ProbeLog shared] log:@"vnrace5: stall path - not joining stuck threads"];
+    }
+
+    [[ProbeLog shared] log:@"vnrace5: done epochs=%d overlap=%d serial_swap=%d rmdir_first=%d other=%d alias=%d same_ino=%d stalled=%d tot_rm{ok=%ld,eno=%ld,ne=%ld,eb=%ld,ot=%ld} tot_sw{ok=%ld,eno=%ld,ot=%ld} post{remD_ok=%d,remE_ok=%d,errD=%d,errE=%d}",
+        epoch, c_overlap, c_serial_swap, c_rmdir_first, c_other, c_alias, c_same_ino, stall,
+        tot_rm_ok, tot_rm_eno, tot_rm_ne, tot_rm_eb, tot_rm_ot,
+        tot_sw_ok, tot_sw_eno, tot_sw_ot,
+        post_remD_ok, post_remE_ok, post_remD_err, post_remE_err];
+    for (int i = 0; i < V5_DELAY_COUNT; i++) {
+        if (d_epochs[i]) {
+            [[ProbeLog shared] log:@"vnrace5: delay=%dus epochs=%d overlap=%d serial_swap=%d rmdir_first=%d",
+                v5_delays_us[i], d_epochs[i], d_overlap[i], d_serial[i], d_rmfirst[i]];
         }
-        atomic_store(&g_v4_stop, 1);
-        if (!aborted && total > 0) {
-            if (rs) pthread_join(rth, NULL);
-            if (ss) pthread_join(sth, NULL);
-        } else if (aborted) {
-            [[ProbeLog shared] log:@"vnrace4: phaseC stall path - not joining stuck threads"];
-        }
-        [[ProbeLog shared] log:@"vnrace4: phaseC done epochs=%d rm_wins=%d swap_wins=%d both=%d neither=%d multi_rm=%d stalled=%d tot_rm{ok=%ld,eno=%ld,ne=%ld,eb=%ld,ot=%ld} tot_sw{ok=%ld,eno=%ld,ot=%ld}",
-            epoch, rm_wins, swap_wins, both_ok, neither, multi_rm, stall,
-            tot_rm_ok, tot_rm_no, tot_rm_ne, tot_rm_eb, tot_rm_ot,
-            tot_sw_ok, tot_sw_no, tot_sw_ot];
     }
 
     [fm removeItemAtPath:base error:nil];
