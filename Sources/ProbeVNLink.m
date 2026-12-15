@@ -184,403 +184,461 @@ void ProbeVNLink(void) {
     [[ProbeLog shared] log:@"vnlink: capability done"];
 }
 
-// ---- risky v3 probe: controls + concurrent rmdir/rename on orphan dir ------
+// ---- risky v4 probe: vnode_suspend vs vnode_link_lock stress ---------------
 
-#define V3_RMDIR_WORKERS   8
-#define V3_RENAME_WORKERS  2
-#define V3_ORPHANS         16
+#ifndef RENAME_SWAP
+#define RENAME_SWAP 0x00000002
+#endif
 
-#define V3_CTL_WORKERS     6
-#define V3_CTL_EMPTY_EPOCHS 3000
-#define V3_CTL_EMPTY_SECS  4.0
-#define V3_CTL_NORMAL_EPOCHS 300
-#define V3_CTL_NORMAL_SECS 3.0
+#define V4_ORPHANS        16
+#define V4_DELAY_COUNT    14
+static const int v4_delays_us[V4_DELAY_COUNT] = {
+    0, 5, 10, 15, 20, 30, 40, 50, 65, 80, 100, 130, 160, 200
+};
 
-#define V3_MAIN_SECS       30.0
-#define V3_MAIN_EPOCHS     200000
-#define V3_DONE_TIMEOUT    2.0
+#define V4A_WORKERS       16
+#define V4A_ORPHANS       4
+#define V4A_SECS          8.0
+#define V4B_SECS          14.0
+#define V4C_SECS          10.0
+#define V4_DONE_TIMEOUT   2.0
 
-static char g_v3_dir[PATH_MAX];
-static char g_v3_dir2[PATH_MAX];
+static char g_v4_dir[PATH_MAX];
+static char g_v4_dir2[PATH_MAX];
+static char g_v4_dirE[PATH_MAX];
 
-static atomic_int g_v3_stop;
-static atomic_int g_v3_go;
-static atomic_int g_v3_done;
+static atomic_int g_v4_stop;
+static atomic_int g_v4_go;
+static atomic_int g_v4_done;
+static atomic_int g_v4_delay_us;
+static atomic_int g_v4_rc;
 
-static atomic_int g_v3_rm_ok;
-static atomic_int g_v3_rm_enotempty;
-static atomic_int g_v3_rm_ebusy;
-static atomic_int g_v3_rm_enoent;
-static atomic_int g_v3_rm_other;
-static atomic_int g_v3_ren_fwd_ok;
-static atomic_int g_v3_ren_fwd_enoent;
-static atomic_int g_v3_ren_fwd_other;
-static atomic_int g_v3_ren_back_ok;
-static atomic_int g_v3_ren_back_enoent;
-static atomic_int g_v3_ren_back_other;
+static atomic_int g_v4_rm_ok;
+static atomic_int g_v4_rm_enotempty;
+static atomic_int g_v4_rm_ebusy;
+static atomic_int g_v4_rm_enoent;
+static atomic_int g_v4_rm_other;
 
-static void v3_reset_sync(void) {
-    atomic_store(&g_v3_stop, 0);
-    atomic_store(&g_v3_go, 0);
-    atomic_store(&g_v3_done, 0);
+static atomic_int g_v4_ren_ok;
+static atomic_int g_v4_ren_enoent;
+static atomic_int g_v4_ren_other;
+
+static atomic_int g_v4_swap_ok;
+static atomic_int g_v4_swap_enoent;
+static atomic_int g_v4_swap_other;
+
+static void v4_reset_sync(void) {
+    atomic_store(&g_v4_stop, 0);
+    atomic_store(&g_v4_go, 0);
+    atomic_store(&g_v4_done, 0);
+    atomic_store(&g_v4_delay_us, 0);
+    atomic_store(&g_v4_rc, 0);
 }
 
-static void v3_reset_epoch_counters(void) {
-    atomic_store(&g_v3_rm_ok, 0);
-    atomic_store(&g_v3_rm_enotempty, 0);
-    atomic_store(&g_v3_rm_ebusy, 0);
-    atomic_store(&g_v3_rm_enoent, 0);
-    atomic_store(&g_v3_rm_other, 0);
-    atomic_store(&g_v3_ren_fwd_ok, 0);
-    atomic_store(&g_v3_ren_fwd_enoent, 0);
-    atomic_store(&g_v3_ren_fwd_other, 0);
-    atomic_store(&g_v3_ren_back_ok, 0);
-    atomic_store(&g_v3_ren_back_enoent, 0);
-    atomic_store(&g_v3_ren_back_other, 0);
+static void v4_reset_epoch_counters(void) {
+    atomic_store(&g_v4_rm_ok, 0);
+    atomic_store(&g_v4_rm_enotempty, 0);
+    atomic_store(&g_v4_rm_ebusy, 0);
+    atomic_store(&g_v4_rm_enoent, 0);
+    atomic_store(&g_v4_rm_other, 0);
+    atomic_store(&g_v4_ren_ok, 0);
+    atomic_store(&g_v4_ren_enoent, 0);
+    atomic_store(&g_v4_ren_other, 0);
+    atomic_store(&g_v4_swap_ok, 0);
+    atomic_store(&g_v4_swap_enoent, 0);
+    atomic_store(&g_v4_swap_other, 0);
 }
 
-static void *v3_rmdir_worker(void *arg) {
+static void v4_busy_wait_us(int us) {
+    if (us <= 0) return;
+    double end = vnl_now() + (double)us / 1e6;
+    while (vnl_now() < end) { }
+}
+
+static void *v4_rmdir_worker(void *arg) {
     (void)arg;
     int last = 0;
     for (;;) {
-        int g = atomic_load(&g_v3_go);
+        int g = atomic_load(&g_v4_go);
         if (g == last) {
-            if (atomic_load(&g_v3_stop)) break;
+            if (atomic_load(&g_v4_stop)) break;
             usleep(30);
             continue;
         }
         last = g;
+        int d = atomic_load(&g_v4_delay_us);
+        if (d > 0) v4_busy_wait_us(d);
         errno = 0;
-        int rr = rmdir(g_v3_dir);
+        int rr = rmdir(g_v4_dir);
         int ee = errno;
         if (rr == 0) {
-            atomic_fetch_add(&g_v3_rm_ok, 1);
+            atomic_fetch_add(&g_v4_rm_ok, 1);
         } else if (ee == ENOTEMPTY) {
-            atomic_fetch_add(&g_v3_rm_enotempty, 1);
+            atomic_fetch_add(&g_v4_rm_enotempty, 1);
         } else if (ee == EBUSY) {
-            atomic_fetch_add(&g_v3_rm_ebusy, 1);
+            atomic_fetch_add(&g_v4_rm_ebusy, 1);
         } else if (ee == ENOENT) {
-            atomic_fetch_add(&g_v3_rm_enoent, 1);
+            atomic_fetch_add(&g_v4_rm_enoent, 1);
         } else {
-            atomic_fetch_add(&g_v3_rm_other, 1);
+            atomic_fetch_add(&g_v4_rm_other, 1);
+            atomic_store(&g_v4_rc, ee);
         }
-        atomic_fetch_add(&g_v3_done, 1);
+        atomic_fetch_add(&g_v4_done, 1);
     }
     return NULL;
 }
 
-static void *v3_rename_worker(void *arg) {
+static void *v4_rename_fwd_worker(void *arg) {
     (void)arg;
     int last = 0;
     for (;;) {
-        int g = atomic_load(&g_v3_go);
+        int g = atomic_load(&g_v4_go);
         if (g == last) {
-            if (atomic_load(&g_v3_stop)) break;
+            if (atomic_load(&g_v4_stop)) break;
             usleep(30);
             continue;
         }
         last = g;
         errno = 0;
-        int r1 = rename(g_v3_dir, g_v3_dir2);
-        int e1 = errno;
-        if (r1 == 0) {
-            atomic_fetch_add(&g_v3_ren_fwd_ok, 1);
-        } else if (e1 == ENOENT) {
-            atomic_fetch_add(&g_v3_ren_fwd_enoent, 1);
+        int rr = rename(g_v4_dir, g_v4_dir2);
+        int ee = errno;
+        if (rr == 0) {
+            atomic_fetch_add(&g_v4_ren_ok, 1);
+        } else if (ee == ENOENT) {
+            atomic_fetch_add(&g_v4_ren_enoent, 1);
         } else {
-            atomic_fetch_add(&g_v3_ren_fwd_other, 1);
+            atomic_fetch_add(&g_v4_ren_other, 1);
+            atomic_store(&g_v4_rc, ee);
         }
+        atomic_fetch_add(&g_v4_done, 1);
+    }
+    return NULL;
+}
+
+static void *v4_swap_worker(void *arg) {
+    (void)arg;
+    int last = 0;
+    for (;;) {
+        int g = atomic_load(&g_v4_go);
+        if (g == last) {
+            if (atomic_load(&g_v4_stop)) break;
+            usleep(30);
+            continue;
+        }
+        last = g;
         errno = 0;
-        int r2 = rename(g_v3_dir2, g_v3_dir);
-        int e2 = errno;
-        if (r2 == 0) {
-            atomic_fetch_add(&g_v3_ren_back_ok, 1);
-        } else if (e2 == ENOENT) {
-            atomic_fetch_add(&g_v3_ren_back_enoent, 1);
+        int rr = renamex_np(g_v4_dir, g_v4_dirE, RENAME_SWAP);
+        int ee = errno;
+        if (rr == 0) {
+            atomic_fetch_add(&g_v4_swap_ok, 1);
+        } else if (ee == ENOENT) {
+            atomic_fetch_add(&g_v4_swap_enoent, 1);
         } else {
-            atomic_fetch_add(&g_v3_ren_back_other, 1);
+            atomic_fetch_add(&g_v4_swap_other, 1);
+            atomic_store(&g_v4_rc, ee);
         }
-        atomic_fetch_add(&g_v3_done, 1);
+        atomic_fetch_add(&g_v4_done, 1);
     }
     return NULL;
 }
 
 void ProbeVNLinkRace(void) {
     NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-    if (!docs.count) { [[ProbeLog shared] log:@"vnrace3: no Documents"]; return; }
-    NSString *base = [docs[0] stringByAppendingPathComponent:@"vnlink_race3"];
+    if (!docs.count) { [[ProbeLog shared] log:@"vnrace4: no Documents"]; return; }
+    NSString *base = [docs[0] stringByAppendingPathComponent:@"vnlink_race4"];
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm removeItemAtPath:base error:nil];
     [fm createDirectoryAtPath:base withIntermediateDirectories:YES attributes:nil error:nil];
 
-    char ctl0[PATH_MAX], ctl1[PATH_MAX], normal[PATH_MAX], main1[PATH_MAX], main2[PATH_MAX];
-    snprintf(ctl0, sizeof ctl0, "%s/ctl0", base.UTF8String);
-    snprintf(ctl1, sizeof ctl1, "%s/ctl1", base.UTF8String);
-    snprintf(normal, sizeof normal, "%s/n.txt", ctl1);
-    snprintf(main1, sizeof main1, "%s/d", base.UTF8String);
-    snprintf(main2, sizeof main2, "%s/d2", base.UTF8String);
+    snprintf(g_v4_dir, sizeof g_v4_dir, "%s/d", base.UTF8String);
+    snprintf(g_v4_dir2, sizeof g_v4_dir2, "%s/d2", base.UTF8String);
+    snprintf(g_v4_dirE, sizeof g_v4_dirE, "%s/e", base.UTF8String);
 
-    [[ProbeLog shared] log:@"vnrace3: start (v3) controls + orphan-rmdir/churn race"];
+    [[ProbeLog shared] log:@"vnrace4: start (v4) vnode_suspend vs vnode_link_lock"];
 
-    // ---------------- Phase 0: empty-directory concurrent rmdir control -------
-    strlcpy(g_v3_dir, ctl0, sizeof g_v3_dir);
-
-    int ctl0_epochs = 0;
-    int ctl0_multi = 0;
-    int ctl0_tot_ok = 0, ctl0_tot_enotempty = 0, ctl0_tot_ebusy = 0, ctl0_tot_enoent = 0, ctl0_tot_other = 0;
-    int ctl0_stalled = 0;
-
-    [[ProbeLog shared] log:@"vnrace3: phase0 empty-dir control workers=%d max_epochs=%d max=%.1fs (expect multi_ok=0)",
-        V3_CTL_WORKERS, V3_CTL_EMPTY_EPOCHS, V3_CTL_EMPTY_SECS];
-    ctl0_stalled = 0;
+    // ================= Phase A: double-suspend stress ========================
+    // 16 rmdir workers on the same orphan dir; no rename.  Only for crash/panic
+    // pressure (multi-ok alone is not a bug oracle - empty-dir control showed
+    // concurrent rmdir can return 0 repeatedly on APFS).
     {
-        v3_reset_sync();
-        pthread_t th[8];
+        [[ProbeLog shared] log:@"vnrace4: phaseA double-suspend stress workers=%d orphans=%d max=%.0fs",
+            V4A_WORKERS, V4A_ORPHANS, V4A_SECS];
+        v4_reset_sync();
+        v4_reset_epoch_counters();
+        pthread_t th[V4A_WORKERS];
         int started = 0;
-        for (int i = 0; i < V3_CTL_WORKERS && i < 8; i++) {
-            if (pthread_create(&th[i], NULL, v3_rmdir_worker, NULL) == 0) started++;
+        for (int i = 0; i < V4A_WORKERS; i++) {
+            if (pthread_create(&th[i], NULL, v4_rmdir_worker, NULL) == 0) started++;
         }
-        int epoch = 0;
-        double t_start = vnl_now();
-        while (started > 0 && epoch < V3_CTL_EMPTY_EPOCHS && (vnl_now() - t_start) < V3_CTL_EMPTY_SECS) {
+        int epoch = 0, aborted = 0, multi = 0, stall = 0;
+        long tot_ok = 0, tot_no = 0, tot_ne = 0, tot_eb = 0, tot_ot = 0;
+        int logged_multi = 0;
+        double t0 = vnl_now(), tlast = t0;
+        while (started > 0) {
+            double now = vnl_now();
+            if (now - t0 >= V4A_SECS) break;
+            vnl_wipe_orphans(g_v4_dir, V4A_ORPHANS);
+            vnl_wipe_orphans(g_v4_dir2, V4_ORPHANS);
+            mkdir(g_v4_dir, 0700);
+            vnl_fill_orphans(g_v4_dir, V4A_ORPHANS);
+            v4_reset_epoch_counters();
+            atomic_store(&g_v4_delay_us, 0);
+            atomic_store(&g_v4_done, 0);
             epoch++;
-            rmdir(ctl0);
-            mkdir(ctl0, 0700);
-            v3_reset_epoch_counters();
-            atomic_store(&g_v3_done, 0);
-            double t_go = vnl_now();
-            atomic_store(&g_v3_go, epoch);
-            while (atomic_load(&g_v3_done) < started && (vnl_now() - t_go) < V3_DONE_TIMEOUT) usleep(100);
-            double dur_us = (vnl_now() - t_go) * 1e6;
-            if (atomic_load(&g_v3_done) < started) {
-                [[ProbeLog shared] log:@"vnrace3: CTL-EMPTY STALL epoch=%d done=%d/%d",
-                    epoch, atomic_load(&g_v3_done), started];
-                ctl0_stalled = 1;
-                break;
+            double tg = vnl_now();
+            atomic_store(&g_v4_go, epoch);
+            while (atomic_load(&g_v4_done) < started && (vnl_now() - tg) < V4_DONE_TIMEOUT) usleep(100);
+            double dur = (vnl_now() - tg) * 1e6;
+            if (atomic_load(&g_v4_done) < started) {
+                [[ProbeLog shared] log:@"vnrace4: phaseA STALL epoch=%d done=%d/%d after %.1fs",
+                    epoch, atomic_load(&g_v4_done), started, V4_DONE_TIMEOUT];
+                stall = 1; aborted = 1; break;
             }
-            int ok = atomic_load(&g_v3_rm_ok);
-            int ne = atomic_load(&g_v3_rm_enotempty);
-            int eb = atomic_load(&g_v3_rm_ebusy);
-            int no = atomic_load(&g_v3_rm_enoent);
-            int ot = atomic_load(&g_v3_rm_other);
-            ctl0_epochs++;
-            ctl0_tot_ok += ok; ctl0_tot_enotempty += ne; ctl0_tot_ebusy += eb;
-            ctl0_tot_enoent += no; ctl0_tot_other += ot;
+            int ok = atomic_load(&g_v4_rm_ok);
+            int no = atomic_load(&g_v4_rm_enoent);
+            int ne = atomic_load(&g_v4_rm_enotempty);
+            int eb = atomic_load(&g_v4_rm_ebusy);
+            int ot = atomic_load(&g_v4_rm_other);
+            tot_ok += ok; tot_no += no; tot_ne += ne; tot_eb += eb; tot_ot += ot;
             if (ok >= 2) {
-                ctl0_multi++;
-                if (ctl0_multi <= 10) {
-                    [[ProbeLog shared] log:@"vnrace3: CTL-EMPTY MULTI-OK epoch=%d ok=%d ebusy=%d enoent=%d other=%d dur=%.0fus",
-                        epoch, ok, eb, no, ot, dur_us];
+                multi++;
+                if (logged_multi < 10) {
+                    logged_multi++;
+                    [[ProbeLog shared] log:@"vnrace4: phaseA MULTI-RMDIR-OK epoch=%d ok=%d enoent=%d ne=%d eb=%d ot=%d dur=%.0fus",
+                        epoch, ok, no, ne, eb, ot, dur];
                 }
             }
-            rmdir(ctl0);
+            vnl_wipe_orphans(g_v4_dir, V4A_ORPHANS);
+            vnl_wipe_orphans(g_v4_dir2, V4_ORPHANS);
+            double tl = vnl_now();
+            if (tl - tlast >= 5.0) {
+                tlast = tl;
+                [[ProbeLog shared] log:@"vnrace4: phaseA t=%.0fs epoch=%d multi=%d tot{ok=%ld,enoent=%ld,ne=%ld,eb=%ld,ot=%ld}",
+                    tl - t0, epoch, multi, tot_ok, tot_no, tot_ne, tot_eb, tot_ot];
+            }
         }
-        atomic_store(&g_v3_stop, 1);
-        if (!ctl0_stalled) {
+        atomic_store(&g_v4_stop, 1);
+        if (!aborted) {
             for (int i = 0; i < started; i++) pthread_join(th[i], NULL);
         } else {
-            [[ProbeLog shared] log:@"vnrace3: CTL-EMPTY stall path - not joining stuck threads"];
+            [[ProbeLog shared] log:@"vnrace4: phaseA stall path - not joining stuck threads"];
         }
+        [[ProbeLog shared] log:@"vnrace4: phaseA done epochs=%d multi=%d tot{ok=%ld,enoent=%ld,ne=%ld,eb=%ld,ot=%ld} stalled=%d",
+            epoch, multi, tot_ok, tot_no, tot_ne, tot_eb, tot_ot, stall];
     }
-    [[ProbeLog shared] log:@"vnrace3: phase0 done epochs=%d multi_ok=%d tot{ok=%d,enotempty=%d,ebusy=%d,enoent=%d,other=%d} stalled=%d",
-        ctl0_epochs, ctl0_multi, ctl0_tot_ok, ctl0_tot_enotempty, ctl0_tot_ebusy, ctl0_tot_enoent, ctl0_tot_other, ctl0_stalled];
 
-    // ---------------- Phase 1: normal-file-dir concurrent rmdir control ------
-    strlcpy(g_v3_dir, ctl1, sizeof g_v3_dir);
-    int ctl1_epochs = 0, ctl1_multi = 0, ctl1_stalled = 0;
-    int ctl1_tot_ne = 0, ctl1_tot_other = 0, ctl1_tot_ok = 0;
-    [[ProbeLog shared] log:@"vnrace3: phase1 normal-file-dir control workers=%d (expect enotempty=workers, multi_ok=0)",
-        V3_CTL_WORKERS];
+    // ================= Phase B: 1 rmdir vs 1 rename(D->D2), delay sweep ======
+    // No rename-back.  Serial outcomes: either rmdir wins (rename ENOENT) or
+    // rename wins (rmdir ENOENT).  Both returning 0 is anomalous.
+    // Rename worker starts at go; rmdir worker busy-waits delay[epoch%14] us.
     {
-        v3_reset_sync();
-        pthread_t th[8];
-        int started = 0;
-        for (int i = 0; i < V3_CTL_WORKERS && i < 8; i++) {
-            if (pthread_create(&th[i], NULL, v3_rmdir_worker, NULL) == 0) started++;
-        }
-        int epoch = 0;
-        double t_start = vnl_now();
-        while (started > 0 && epoch < V3_CTL_NORMAL_EPOCHS && (vnl_now() - t_start) < V3_CTL_NORMAL_SECS) {
+        [[ProbeLog shared] log:@"vnrace4: phaseB 1 rmdir vs 1 rename(D->D2) delay-sweep orphans=%d max=%.0fs",
+            V4_ORPHANS, V4B_SECS];
+        v4_reset_sync();
+        v4_reset_epoch_counters();
+        pthread_t rth, nth;
+        int rs = (pthread_create(&rth, NULL, v4_rmdir_worker, NULL) == 0);
+        int ns = (pthread_create(&nth, NULL, v4_rename_fwd_worker, NULL) == 0);
+        int total = rs + ns;
+        int epoch = 0, aborted = 0, stall = 0;
+        int both_ok = 0, multi_rm = 0, rm_wins = 0, ren_wins = 0, neither = 0;
+        int logged_both = 0;
+        long tot_rm_ok = 0, tot_rm_no = 0, tot_rm_ne = 0, tot_rm_eb = 0, tot_rm_ot = 0;
+        long tot_ren_ok = 0, tot_ren_no = 0, tot_ren_ot = 0;
+        int d_epochs[V4_DELAY_COUNT] = {0}, d_rm[V4_DELAY_COUNT] = {0},
+            d_ren[V4_DELAY_COUNT] = {0}, d_both[V4_DELAY_COUNT] = {0};
+        double t0 = vnl_now(), tlast = t0;
+        double sum_dur = 0.0; long dur_n = 0;
+        while (total > 0) {
+            double now = vnl_now();
+            if (now - t0 >= V4B_SECS) break;
+            vnl_wipe_orphans(g_v4_dir, V4_ORPHANS);
+            vnl_wipe_orphans(g_v4_dir2, V4_ORPHANS);
+            mkdir(g_v4_dir, 0700);
+            vnl_fill_orphans(g_v4_dir, V4_ORPHANS);
+            v4_reset_epoch_counters();
+            int di = epoch % V4_DELAY_COUNT;
+            int delay = v4_delays_us[di];
+            atomic_store(&g_v4_delay_us, delay);
+            atomic_store(&g_v4_done, 0);
             epoch++;
-            unlink(normal);
-            rmdir(ctl1);
-            mkdir(ctl1, 0700);
-            vnl_create(normal, 1);
-            v3_reset_epoch_counters();
-            atomic_store(&g_v3_done, 0);
-            double t_go = vnl_now();
-            atomic_store(&g_v3_go, epoch);
-            while (atomic_load(&g_v3_done) < started && (vnl_now() - t_go) < V3_DONE_TIMEOUT) usleep(100);
-            if (atomic_load(&g_v3_done) < started) {
-                [[ProbeLog shared] log:@"vnrace3: CTL-NORMAL STALL epoch=%d done=%d/%d",
-                    epoch, atomic_load(&g_v3_done), started];
-                ctl1_stalled = 1;
-                break;
+            double tg = vnl_now();
+            atomic_store(&g_v4_go, epoch);
+            while (atomic_load(&g_v4_done) < total && (vnl_now() - tg) < V4_DONE_TIMEOUT) usleep(100);
+            double dur = (vnl_now() - tg) * 1e6;
+            if (atomic_load(&g_v4_done) < total) {
+                [[ProbeLog shared] log:@"vnrace4: phaseB STALL epoch=%d done=%d/%d delay=%dus after %.1fs",
+                    epoch, atomic_load(&g_v4_done), total, delay, V4_DONE_TIMEOUT];
+                stall = 1; aborted = 1; break;
             }
-            int ok = atomic_load(&g_v3_rm_ok);
-            int ne = atomic_load(&g_v3_rm_enotempty);
-            int eb = atomic_load(&g_v3_rm_ebusy);
-            int no = atomic_load(&g_v3_rm_enoent);
-            int ot = atomic_load(&g_v3_rm_other);
-            ctl1_epochs++;
-            ctl1_tot_ne += ne; ctl1_tot_ok += ok; ctl1_tot_other += ot + eb + no;
-            if (ok >= 2) {
-                ctl1_multi++;
-                if (ctl1_multi <= 10) {
-                    [[ProbeLog shared] log:@"vnrace3: CTL-NORMAL MULTI-OK epoch=%d ok=%d enotempty=%d ebusy=%d enoent=%d other=%d",
-                        epoch, ok, ne, eb, no, ot];
+            sum_dur += dur; dur_n++;
+            int rmo = atomic_load(&g_v4_rm_ok);
+            int rmno = atomic_load(&g_v4_rm_enoent);
+            int rmne = atomic_load(&g_v4_rm_enotempty);
+            int rmeb = atomic_load(&g_v4_rm_ebusy);
+            int rmot = atomic_load(&g_v4_rm_other);
+            int rnok = atomic_load(&g_v4_ren_ok);
+            int rnno = atomic_load(&g_v4_ren_enoent);
+            int rnot = atomic_load(&g_v4_ren_other);
+            int rcerr = atomic_load(&g_v4_rc);
+            tot_rm_ok += rmo; tot_rm_no += rmno; tot_rm_ne += rmne; tot_rm_eb += rmeb; tot_rm_ot += rmot;
+            tot_ren_ok += rnok; tot_ren_no += rnno; tot_ren_ot += rnot;
+            d_epochs[di]++;
+            if (rmo > 0) d_rm[di] += rmo;
+            if (rnok > 0) d_ren[di] += rnok;
+            if (rmo >= 2) multi_rm++;
+            if (rmo >= 1 && rnok >= 1) {
+                both_ok++; d_both[di]++;
+                if (logged_both < 20) {
+                    logged_both++;
+                    [[ProbeLog shared] log:@"vnrace4: phaseB BOTH-OK epoch=%d delay=%dus rm_ok=%d rm_eno=%d rm_ne=%d rm_eb=%d rn_ok=%d rn_eno=%d exists{D=%d,D2=%d} dur=%.0fus",
+                        epoch, delay, rmo, rmno, rmne, rmeb, rnok, rnno,
+                        access(g_v4_dir, F_OK) == 0 ? 1 : 0, access(g_v4_dir2, F_OK) == 0 ? 1 : 0, dur];
                 }
+            } else if (rmo >= 1 && rnok == 0) {
+                rm_wins++;
+            } else if (rmo == 0 && rnok >= 1) {
+                ren_wins++;
+            } else {
+                neither++;
             }
-        }
-        atomic_store(&g_v3_stop, 1);
-        if (!ctl1_stalled) {
-            for (int i = 0; i < started; i++) pthread_join(th[i], NULL);
-        } else {
-            [[ProbeLog shared] log:@"vnrace3: CTL-NORMAL stall path - not joining stuck threads"];
-        }
-    }
-    [[ProbeLog shared] log:@"vnrace3: phase1 done epochs=%d multi_ok=%d tot{ok=%d,enotempty=%d,other=%d} stalled=%d",
-        ctl1_epochs, ctl1_multi, ctl1_tot_ok, ctl1_tot_ne, ctl1_tot_other, ctl1_stalled];
-
-    // ---------------- Phase 2: main race (rmdir suspend vs rename churn) ----
-    strlcpy(g_v3_dir, main1, sizeof g_v3_dir);
-    strlcpy(g_v3_dir2, main2, sizeof g_v3_dir2);
-    vnl_wipe_orphans(main1, V3_ORPHANS);
-    vnl_wipe_orphans(main2, V3_ORPHANS);
-
-    [[ProbeLog shared] log:@"vnrace3: phase2 main rmdir_workers=%d rename_workers=%d orphans=%d max=%.0fs",
-        V3_RMDIR_WORKERS, V3_RENAME_WORKERS, V3_ORPHANS, V3_MAIN_SECS];
-    [[ProbeLog shared] log:@"vnrace3: main hypothesis: old vnode_suspend ignores VE_LINKCHANGE / old vnode_link_lock ignores VL_SUSPENDED -> rmdir orphan-cleanup races rename(D<->D2); flags: >=2 rmdir ok, rmdir+rename both ok, rmdir+rename_back both ok"];
-
-    v3_reset_sync();
-    v3_reset_epoch_counters();
-    pthread_t rth[V3_RMDIR_WORKERS], nth[V3_RENAME_WORKERS];
-    int rstarted = 0, nstarted = 0;
-    for (int i = 0; i < V3_RMDIR_WORKERS; i++) {
-        if (pthread_create(&rth[i], NULL, v3_rmdir_worker, NULL) == 0) rstarted++;
-    }
-    for (int i = 0; i < V3_RENAME_WORKERS; i++) {
-        if (pthread_create(&nth[i], NULL, v3_rename_worker, NULL) == 0) nstarted++;
-    }
-    int total = rstarted + nstarted;
-    [[ProbeLog shared] log:@"vnrace3: phase2 workers started rmdir=%d rename=%d total=%d", rstarted, nstarted, total];
-
-    int epoch = 0, aborted = 0;
-    int multi_rm_epochs = 0, rmdir_rename_epochs = 0, rmdir_renameback_epochs = 0;
-    int ren_win_epochs = 0, rm_only_epochs = 0, ren_only_epochs = 0, none_epochs = 0;
-    int tot_rm_ok = 0, tot_rm_enoent = 0, tot_rm_enotempty = 0, tot_rm_ebusy = 0, tot_rm_other = 0;
-    int tot_ren_fwd_ok = 0, tot_ren_back_ok = 0;
-    int logged_multi = 0, logged_both = 0, logged_bothback = 0, logged_epoch = 0;
-    double t_start = vnl_now(), t_lastlog = t_start;
-    double slow_sum_us = 0.0;
-    int slow_epochs = 0;
-
-    while (total > 0 && !atomic_load(&g_v3_stop)) {
-        double now = vnl_now();
-        if (now - t_start >= V3_MAIN_SECS || epoch >= V3_MAIN_EPOCHS) break;
-
-        // rebuild D (and make sure D2 is gone)
-        vnl_wipe_orphans(main1, V3_ORPHANS);
-        vnl_wipe_orphans(main2, V3_ORPHANS);
-        mkdir(main1, 0700);
-        vnl_fill_orphans(main1, V3_ORPHANS);
-
-        v3_reset_epoch_counters();
-        atomic_store(&g_v3_done, 0);
-        epoch++;
-        double t_go = vnl_now();
-        atomic_store(&g_v3_go, epoch);
-
-        int done = 0;
-        while ((done = atomic_load(&g_v3_done)) < total && (vnl_now() - t_go) < V3_DONE_TIMEOUT) usleep(100);
-        double dur_us = (vnl_now() - t_go) * 1e6;
-        if (done < total) {
-            [[ProbeLog shared] log:@"vnrace3: phase2 STALL epoch=%d done=%d/%d after %.1fs (possible vnode lock hang / panic-in-progress)",
-                epoch, done, total, V3_DONE_TIMEOUT];
-            aborted = 1;
-            break;
-        }
-        if (dur_us > 5000.0) { slow_epochs++; slow_sum_us += dur_us; }
-
-        int rm_ok = atomic_load(&g_v3_rm_ok);
-        int rm_ne = atomic_load(&g_v3_rm_enotempty);
-        int rm_eb = atomic_load(&g_v3_rm_ebusy);
-        int rm_no = atomic_load(&g_v3_rm_enoent);
-        int rm_ot = atomic_load(&g_v3_rm_other);
-        int rn_fwd = atomic_load(&g_v3_ren_fwd_ok);
-        int rn_back = atomic_load(&g_v3_ren_back_ok);
-
-        tot_rm_ok += rm_ok; tot_rm_enotempty += rm_ne; tot_rm_ebusy += rm_eb;
-        tot_rm_enoent += rm_no; tot_rm_other += rm_ot;
-        tot_ren_fwd_ok += rn_fwd; tot_ren_back_ok += rn_back;
-
-        if (rm_ok >= 2) {
-            multi_rm_epochs++;
-            if (logged_multi < 20) {
-                logged_multi++;
-                [[ProbeLog shared] log:@"vnrace3: HIT multi-rmdir epoch=%d rm_ok=%d enotempty=%d ebusy=%d enoent=%d other=%d ren_fwd_ok=%d ren_back_ok=%d dur=%.0fus",
-                    epoch, rm_ok, rm_ne, rm_eb, rm_no, rm_ot, rn_fwd, rn_back, dur_us];
-            }
-        }
-        if (rm_ok >= 1 && rn_fwd >= 1) {
-            rmdir_rename_epochs++;
-            int ex1 = (access(main1, F_OK) == 0), ex2 = (access(main2, F_OK) == 0);
-            if (logged_both < 20) {
+            if ((rmot || rnot || rmne || rmeb) && logged_both < 30) {
                 logged_both++;
-                [[ProbeLog shared] log:@"vnrace3: HIT rmdir+rename epoch=%d rm_ok=%d enoent=%d other=%d ren_fwd_ok=%d ren_back_ok=%d exists{D=%d,D2=%d} dur=%.0fus",
-                    epoch, rm_ok, rm_no, rm_ot, rn_fwd, rn_back, ex1, ex2, dur_us];
+                [[ProbeLog shared] log:@"vnrace4: phaseB UNEXPECTED epoch=%d delay=%dus rm{ok=%d,eno=%d,ne=%d,eb=%d,ot=%d} ren{ok=%d,eno=%d,ot=%d} rc=%d",
+                    epoch, delay, rmo, rmno, rmne, rmeb, rmot, rnok, rnno, rnot, rcerr];
+            }
+            if (epoch <= 4) {
+                [[ProbeLog shared] log:@"vnrace4: phaseB sample epoch=%d delay=%dus rm{ok=%d,eno=%d} ren{ok=%d,eno=%d} exists{D=%d,D2=%d} dur=%.0fus",
+                    epoch, delay, rmo, rmno, rnok, rnno,
+                    access(g_v4_dir, F_OK) == 0 ? 1 : 0, access(g_v4_dir2, F_OK) == 0 ? 1 : 0, dur];
+            }
+            vnl_wipe_orphans(g_v4_dir, V4_ORPHANS);
+            vnl_wipe_orphans(g_v4_dir2, V4_ORPHANS);
+            double tl = vnl_now();
+            if (tl - tlast >= 5.0) {
+                tlast = tl;
+                [[ProbeLog shared] log:@"vnrace4: phaseB t=%.0fs epoch=%d rm_wins=%d ren_wins=%d both_ok=%d neither=%d rm_tot{ok=%ld,eno=%ld} ren_tot{ok=%ld,eno=%ld} avg_dur=%.0fus",
+                    tl - t0, epoch, rm_wins, ren_wins, both_ok, neither,
+                    tot_rm_ok, tot_rm_no, tot_ren_ok, tot_ren_no, dur_n ? sum_dur / dur_n : 0.0];
             }
         }
-        if (rm_ok >= 1 && rn_back >= 1) {
-            rmdir_renameback_epochs++;
-            if (logged_bothback < 20) {
-                logged_bothback++;
-                [[ProbeLog shared] log:@"vnrace3: HIT rmdir+renameback epoch=%d rm_ok=%d enoent=%d other=%d ren_fwd_ok=%d ren_back_ok=%d dur=%.0fus",
-                    epoch, rm_ok, rm_no, rm_ot, rn_fwd, rn_back, dur_us];
+        atomic_store(&g_v4_stop, 1);
+        if (!aborted && total > 0) {
+            if (rs) pthread_join(rth, NULL);
+            if (ns) pthread_join(nth, NULL);
+        } else if (aborted) {
+            [[ProbeLog shared] log:@"vnrace4: phaseB stall path - not joining stuck threads"];
+        }
+        [[ProbeLog shared] log:@"vnrace4: phaseB done epochs=%d rm_wins=%d ren_wins=%d both_ok=%d neither=%d multi_rm=%d stalled=%d tot_rm{ok=%ld,eno=%ld,ne=%ld,eb=%ld,ot=%ld} tot_ren{ok=%ld,eno=%ld,ot=%ld} avg_dur=%.0fus",
+            epoch, rm_wins, ren_wins, both_ok, neither, multi_rm, stall,
+            tot_rm_ok, tot_rm_no, tot_rm_ne, tot_rm_eb, tot_rm_ot,
+            tot_ren_ok, tot_ren_no, tot_ren_ot, dur_n ? sum_dur / dur_n : 0.0];
+        for (int i = 0; i < V4_DELAY_COUNT; i++) {
+            if (d_epochs[i] || d_rm[i] || d_ren[i] || d_both[i]) {
+                [[ProbeLog shared] log:@"vnrace4: phaseB delay=%dus epochs=%d rm_ok=%d ren_ok=%d both=%d",
+                    v4_delays_us[i], d_epochs[i], d_rm[i], d_ren[i], d_both[i]];
             }
-        }
-        if (rn_fwd >= 1) ren_win_epochs++;
-        if (rm_ok == 1 && rn_fwd == 0) rm_only_epochs++;
-        if (rm_ok == 0 && rn_fwd >= 1) ren_only_epochs++;
-        if (rm_ok == 0 && rn_fwd == 0) none_epochs++;
-
-        if (epoch <= 3 && logged_epoch < 3) {
-            logged_epoch++;
-            [[ProbeLog shared] log:@"vnrace3: sample epoch=%d rm{ok=%d,ne=%d,eb=%d,eno=%d,oth=%d} ren{fwd_ok=%d,back_ok=%d} exists{D=%d,D2=%d} dur=%.0fus",
-                epoch, rm_ok, rm_ne, rm_eb, rm_no, rm_ot, rn_fwd, rn_back,
-                access(main1, F_OK) == 0 ? 1 : 0, access(main2, F_OK) == 0 ? 1 : 0, dur_us];
-        }
-
-        // clean up whatever the epoch left behind
-        vnl_wipe_orphans(main1, V3_ORPHANS);
-        vnl_wipe_orphans(main2, V3_ORPHANS);
-
-        double tl = vnl_now();
-        if (tl - t_lastlog >= 5.0) {
-            t_lastlog = tl;
-            [[ProbeLog shared] log:@"vnrace3: t=%.0fs epoch=%d rm_tot{ok=%d,enoent=%d,ne=%d,eb=%d,oth=%d} ren_tot{fwd_ok=%d,back_ok=%d} multi_rm=%d rmdir+ren=%d rmdir+renback=%d ren_win=%d rm_only=%d ren_only=%d none=%d last_dur=%.0fus",
-                tl - t_start, epoch,
-                tot_rm_ok, tot_rm_enoent, tot_rm_enotempty, tot_rm_ebusy, tot_rm_other,
-                tot_ren_fwd_ok, tot_ren_back_ok,
-                multi_rm_epochs, rmdir_rename_epochs, rmdir_renameback_epochs,
-                ren_win_epochs, rm_only_epochs, ren_only_epochs, none_epochs, dur_us];
         }
     }
 
-    atomic_store(&g_v3_stop, 1);
-    if (!aborted) {
-        for (int i = 0; i < rstarted; i++) pthread_join(rth[i], NULL);
-        for (int i = 0; i < nstarted; i++) pthread_join(nth[i], NULL);
-    } else {
-        [[ProbeLog shared] log:@"vnrace3: phase2 stall path - not joining stuck threads; returning to queue"];
+    // ================= Phase C: 1 rmdir(D) vs 1 renamex swap(D<->E) ==========
+    // Both D and E start as orphan dirs.  Swapping names while D is suspended
+    // makes A's stale (dvp,"d",vp=D) tuple point at the wrong directory.
+    {
+        [[ProbeLog shared] log:@"vnrace4: phaseC 1 rmdir(D) vs 1 renamex swap(D<->E) delay-sweep orphans=%d max=%.0fs",
+            V4_ORPHANS, V4C_SECS];
+        v4_reset_sync();
+        v4_reset_epoch_counters();
+        pthread_t rth, sth;
+        int rs = (pthread_create(&rth, NULL, v4_rmdir_worker, NULL) == 0);
+        int ss = (pthread_create(&sth, NULL, v4_swap_worker, NULL) == 0);
+        int total = rs + ss;
+        int epoch = 0, aborted = 0, stall = 0;
+        int both_ok = 0, multi_rm = 0, rm_wins = 0, swap_wins = 0, neither = 0;
+        int logged_both = 0, logged_unexp = 0;
+        long tot_rm_ok = 0, tot_rm_no = 0, tot_rm_ne = 0, tot_rm_eb = 0, tot_rm_ot = 0;
+        long tot_sw_ok = 0, tot_sw_no = 0, tot_sw_ot = 0;
+        double t0 = vnl_now(), tlast = t0;
+        while (total > 0) {
+            double now = vnl_now();
+            if (now - t0 >= V4C_SECS) break;
+            vnl_wipe_orphans(g_v4_dir, V4_ORPHANS);
+            vnl_wipe_orphans(g_v4_dir2, V4_ORPHANS);
+            vnl_wipe_orphans(g_v4_dirE, V4_ORPHANS);
+            mkdir(g_v4_dir, 0700);
+            vnl_fill_orphans(g_v4_dir, V4_ORPHANS);
+            mkdir(g_v4_dirE, 0700);
+            vnl_fill_orphans(g_v4_dirE, V4_ORPHANS);
+            v4_reset_epoch_counters();
+            int di = epoch % V4_DELAY_COUNT;
+            int delay = v4_delays_us[di];
+            atomic_store(&g_v4_delay_us, delay);
+            atomic_store(&g_v4_done, 0);
+            epoch++;
+            double tg = vnl_now();
+            atomic_store(&g_v4_go, epoch);
+            while (atomic_load(&g_v4_done) < total && (vnl_now() - tg) < V4_DONE_TIMEOUT) usleep(100);
+            double dur = (vnl_now() - tg) * 1e6;
+            if (atomic_load(&g_v4_done) < total) {
+                [[ProbeLog shared] log:@"vnrace4: phaseC STALL epoch=%d done=%d/%d delay=%dus after %.1fs",
+                    epoch, atomic_load(&g_v4_done), total, delay, V4_DONE_TIMEOUT];
+                stall = 1; aborted = 1; break;
+            }
+            int rmo = atomic_load(&g_v4_rm_ok);
+            int rmno = atomic_load(&g_v4_rm_enoent);
+            int rmne = atomic_load(&g_v4_rm_enotempty);
+            int rmeb = atomic_load(&g_v4_rm_ebusy);
+            int rmot = atomic_load(&g_v4_rm_other);
+            int swok = atomic_load(&g_v4_swap_ok);
+            int swno = atomic_load(&g_v4_swap_enoent);
+            int swot = atomic_load(&g_v4_swap_other);
+            int rcerr = atomic_load(&g_v4_rc);
+            tot_rm_ok += rmo; tot_rm_no += rmno; tot_rm_ne += rmne; tot_rm_eb += rmeb; tot_rm_ot += rmot;
+            tot_sw_ok += swok; tot_sw_no += swno; tot_sw_ot += swot;
+            if (rmo >= 2) multi_rm++;
+            if (rmo >= 1 && swok >= 1) {
+                both_ok++;
+                if (logged_both < 15) {
+                    logged_both++;
+                    [[ProbeLog shared] log:@"vnrace4: phaseC note rmdir+swap epoch=%d delay=%dus rm_ok=%d rm_eno=%d sw_ok=%d sw_eno=%d exists{D=%d,E=%d} dur=%.0fus",
+                        epoch, delay, rmo, rmno, swok, swno,
+                        access(g_v4_dir, F_OK) == 0 ? 1 : 0, access(g_v4_dirE, F_OK) == 0 ? 1 : 0, dur];
+                }
+            } else if (rmo >= 1 && swok == 0) {
+                rm_wins++;
+            } else if (rmo == 0 && swok >= 1) {
+                swap_wins++;
+            } else {
+                neither++;
+            }
+            if ((rmot || swot || rmne || rmeb) && logged_unexp < 20) {
+                logged_unexp++;
+                [[ProbeLog shared] log:@"vnrace4: phaseC UNEXPECTED epoch=%d delay=%dus rm{ok=%d,eno=%d,ne=%d,eb=%d,ot=%d} sw{ok=%d,eno=%d,ot=%d} rc=%d",
+                    epoch, delay, rmo, rmno, rmne, rmeb, rmot, swok, swno, swot, rcerr];
+            }
+            vnl_wipe_orphans(g_v4_dir, V4_ORPHANS);
+            vnl_wipe_orphans(g_v4_dir2, V4_ORPHANS);
+            vnl_wipe_orphans(g_v4_dirE, V4_ORPHANS);
+            double tl = vnl_now();
+            if (tl - tlast >= 5.0) {
+                tlast = tl;
+                [[ProbeLog shared] log:@"vnrace4: phaseC t=%.0fs epoch=%d rm_wins=%d swap_wins=%d both=%d neither=%d rm_tot{ok=%ld,eno=%ld} sw_tot{ok=%ld,eno=%ld}",
+                    tl - t0, epoch, rm_wins, swap_wins, both_ok, neither,
+                    tot_rm_ok, tot_rm_no, tot_sw_ok, tot_sw_no];
+            }
+        }
+        atomic_store(&g_v4_stop, 1);
+        if (!aborted && total > 0) {
+            if (rs) pthread_join(rth, NULL);
+            if (ss) pthread_join(sth, NULL);
+        } else if (aborted) {
+            [[ProbeLog shared] log:@"vnrace4: phaseC stall path - not joining stuck threads"];
+        }
+        [[ProbeLog shared] log:@"vnrace4: phaseC done epochs=%d rm_wins=%d swap_wins=%d both=%d neither=%d multi_rm=%d stalled=%d tot_rm{ok=%ld,eno=%ld,ne=%ld,eb=%ld,ot=%ld} tot_sw{ok=%ld,eno=%ld,ot=%ld}",
+            epoch, rm_wins, swap_wins, both_ok, neither, multi_rm, stall,
+            tot_rm_ok, tot_rm_no, tot_rm_ne, tot_rm_eb, tot_rm_ot,
+            tot_sw_ok, tot_sw_no, tot_sw_ot];
     }
-
-    [[ProbeLog shared] log:@"vnrace3: phase2 done epochs=%d aborted=%d tot_rm{ok=%d,enoent=%d,enotempty=%d,ebusy=%d,other=%d} tot_ren{fwd_ok=%d,back_ok=%d} multi_rm=%d rmdir+ren=%d rmdir+renback=%d ren_win=%d rm_only=%d ren_only=%d none=%d slow_epochs=%d avg_slow_us=%.0f",
-        epoch, aborted, tot_rm_ok, tot_rm_enoent, tot_rm_enotempty, tot_rm_ebusy, tot_rm_other,
-        tot_ren_fwd_ok, tot_ren_back_ok,
-        multi_rm_epochs, rmdir_rename_epochs, rmdir_renameback_epochs,
-        ren_win_epochs, rm_only_epochs, ren_only_epochs, none_epochs,
-        slow_epochs, slow_epochs ? slow_sum_us / slow_epochs : 0.0];
 
     [fm removeItemAtPath:base error:nil];
 }
