@@ -188,7 +188,6 @@ void ProbeVNLink(void) {
 // ---- risky v8 probe: O_UNIQUE vs link churn + PF_SYSTEM kern_control test --
 
 #import <sys/socket.h>
-#import <sys/kern_control.h>
 
 #ifndef PF_SYSTEM
 #define PF_SYSTEM 32
@@ -219,7 +218,15 @@ static atomic_int g_v8_stop;
 static atomic_int g_v8_go;
 static atomic_int g_v8_done;
 static atomic_int g_v8_fd;
-static struct sockaddr_ctl g_v8_sc;
+struct v8_sockaddr_ctl {
+    uint8_t sc_len;
+    uint8_t sc_family;
+    uint16_t ss_sysaddr;
+    uint32_t sc_id;
+    uint32_t sc_unit;
+    uint32_t sc_reserved[5];
+};
+static struct v8_sockaddr_ctl g_v8_sc;
 
 static atomic_int g_v8_ou_ok, g_v8_ou_cap, g_v8_ou_noent, g_v8_ou_other;
 static atomic_int g_v8_link_ok, g_v8_unlink_ok, g_v8_ren_ok, g_v8_churn_other;
@@ -354,7 +361,7 @@ void ProbeVNLinkRace(void) {
     for (int id = 1; id <= V8_MAX_IDS; id++) {
         int fd = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
         if (fd < 0) { n_sock_fail++; if (n_sock_fail <= 3) [[ProbeLog shared] log:@"probe8: socket(PF_SYSTEM) fail errno=%d(%s)", errno, strerror(errno)]; continue; }
-        struct sockaddr_ctl sc;
+        struct v8_sockaddr_ctl sc;
         memset(&sc, 0, sizeof sc);
         sc.sc_len = sizeof sc;
         sc.sc_family = AF_SYSTEM;
