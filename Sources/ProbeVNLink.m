@@ -185,311 +185,256 @@ void ProbeVNLink(void) {
     [[ProbeLog shared] log:@"vnlink: capability done"];
 }
 
-// ---- risky v7 probe: rmdir vs swap overlap with lookup/O_UNIQUE observers ---
+// ---- risky v8 probe: O_UNIQUE vs link churn + PF_SYSTEM kern_control test --
 
-#ifndef RENAME_SWAP
-#define RENAME_SWAP 0x00000002
+#import <sys/socket.h>
+#import <sys/kern_control.h>
+
+#ifndef PF_SYSTEM
+#define PF_SYSTEM 32
+#endif
+#ifndef AF_SYSTEM
+#define AF_SYSTEM 32
+#endif
+#ifndef SYSPROTO_CONTROL
+#define SYSPROTO_CONTROL 2
+#endif
+#ifndef AF_SYS_CONTROL
+#define AF_SYS_CONTROL 2
 #endif
 
-#define V7_ORPHANS        16
-#define V7_DELAY_COUNT    14
-static const int v7_delays_us[V7_DELAY_COUNT] = {
-    0, 5, 10, 15, 20, 30, 40, 50, 65, 80, 100, 130, 160, 200
-};
-#define V7_SECS           25.0
-#define V7_DONE_TIMEOUT   2.0
-#define V7_OBSERVERS      2
-#define V7_SPRAY_THREADS  2
+#define V8A_SECS          12.0
+#define V8B_SECS          10.0
+#define V8_DONE_TIMEOUT   2.0
+#define V8_OU_WORKERS     4
+#define V8_CHURN_WORKERS  2
+#define V8_CTL_WORKERS    4
+#define V8_MAX_IDS        128
 
-static char g_v7_dirD[PATH_MAX];
-static char g_v7_dirE[PATH_MAX];
-static char g_v7_spray_base[PATH_MAX];
+static char g_v8_file[PATH_MAX];
+static char g_v8_file2[PATH_MAX];
+static char g_v8_link[PATH_MAX];
 
-static atomic_int g_v7_spray_stop;
-static atomic_int g_v7_wstop;
-static atomic_int g_v7_go;
-static atomic_int g_v7_done;
-static atomic_int g_v7_delay_us;
-static atomic_int g_v7_rc;
+static atomic_int g_v8_stop;
+static atomic_int g_v8_go;
+static atomic_int g_v8_done;
+static atomic_int g_v8_fd;
+static struct sockaddr_ctl g_v8_sc;
 
-static atomic_int g_v7_rm_ok, g_v7_rm_enoent, g_v7_rm_other;
-static atomic_int g_v7_sw_ok, g_v7_sw_enoent, g_v7_sw_other;
-static atomic_int g_v7_obs_ops;
-static atomic_int g_v7_obs_other;
+static atomic_int g_v8_ou_ok, g_v8_ou_cap, g_v8_ou_noent, g_v8_ou_other;
+static atomic_int g_v8_link_ok, g_v8_unlink_ok, g_v8_ren_ok, g_v8_churn_other;
+static atomic_int g_v8_conn_ok, g_v8_conn_other;
 
-static void v7_reset_phase(void) {
-    atomic_store(&g_v7_wstop, 0);
-    atomic_store(&g_v7_go, 0);
-    atomic_store(&g_v7_done, 0);
-    atomic_store(&g_v7_delay_us, 0);
-    atomic_store(&g_v7_rc, 0);
-}
-
-static void v7_reset_epoch_counters(void) {
-    atomic_store(&g_v7_rm_ok, 0); atomic_store(&g_v7_rm_enoent, 0); atomic_store(&g_v7_rm_other, 0);
-    atomic_store(&g_v7_sw_ok, 0); atomic_store(&g_v7_sw_enoent, 0); atomic_store(&g_v7_sw_other, 0);
-    atomic_store(&g_v7_obs_ops, 0); atomic_store(&g_v7_obs_other, 0);
-}
-
-static void v7_busy_wait_us(int us) {
+static void v8_busy_wait_us(int us) {
     if (us <= 0) return;
     double end = vnl_now() + (double)us / 1e6;
     while (vnl_now() < end) { }
 }
 
-static void *v7_rmdir_worker(void *arg) {
+static void *v8_ou_worker(void *arg) {
+    (void)arg;
+    while (!atomic_load(&g_v8_stop)) {
+        errno = 0;
+        int fd = open(g_v8_file, O_RDONLY | O_UNIQUE);
+        int ee = errno;
+        if (fd >= 0) {
+            atomic_fetch_add(&g_v8_ou_ok, 1);
+            close(fd);
+        } else if (ee == ENOTCAPABLE) {
+            atomic_fetch_add(&g_v8_ou_cap, 1);
+        } else if (ee == ENOENT) {
+            atomic_fetch_add(&g_v8_ou_noent, 1);
+        } else {
+            atomic_fetch_add(&g_v8_ou_other, 1);
+        }
+    }
+    return NULL;
+}
+
+static void *v8_churn_worker(void *arg) {
+    (void)arg;
+    while (!atomic_load(&g_v8_stop)) {
+        errno = 0;
+        if (link(g_v8_file, g_v8_link) == 0) atomic_fetch_add(&g_v8_link_ok, 1);
+        if (unlink(g_v8_link) == 0) atomic_fetch_add(&g_v8_unlink_ok, 1);
+        if (rename(g_v8_file, g_v8_file2) == 0) {
+            atomic_fetch_add(&g_v8_ren_ok, 1);
+            if (rename(g_v8_file2, g_v8_file) == 0) atomic_fetch_add(&g_v8_ren_ok, 1);
+        }
+        // keep the primary file present if a rename raced
+        if (access(g_v8_file, F_OK) != 0 && access(g_v8_file2, F_OK) == 0) {
+            rename(g_v8_file2, g_v8_file);
+        }
+        if (access(g_v8_file, F_OK) != 0) {
+            vnl_create(g_v8_file, 1);
+        }
+    }
+    return NULL;
+}
+
+static void *v8_connect_worker(void *arg) {
     (void)arg;
     int last = 0;
     for (;;) {
-        int g = atomic_load(&g_v7_go);
+        int g = atomic_load(&g_v8_go);
         if (g == last) {
-            if (atomic_load(&g_v7_wstop)) break;
+            if (atomic_load(&g_v8_stop)) break;
             usleep(30);
             continue;
         }
         last = g;
-        int d = atomic_load(&g_v7_delay_us);
-        if (d > 0) v7_busy_wait_us(d);
+        int fd = atomic_load(&g_v8_fd);
         errno = 0;
-        int rr = rmdir(g_v7_dirD);
+        int rr = connect(fd, (struct sockaddr *)&g_v8_sc, sizeof g_v8_sc);
         int ee = errno;
-        if (rr == 0) atomic_fetch_add(&g_v7_rm_ok, 1);
-        else if (ee == ENOENT) atomic_fetch_add(&g_v7_rm_enoent, 1);
-        else { atomic_fetch_add(&g_v7_rm_other, 1); atomic_store(&g_v7_rc, ee); }
-        atomic_fetch_add(&g_v7_done, 1);
-    }
-    return NULL;
-}
-
-static void *v7_swap_worker(void *arg) {
-    (void)arg;
-    int last = 0;
-    for (;;) {
-        int g = atomic_load(&g_v7_go);
-        if (g == last) {
-            if (atomic_load(&g_v7_wstop)) break;
-            usleep(30);
-            continue;
-        }
-        last = g;
-        errno = 0;
-        int rr = renamex_np(g_v7_dirD, g_v7_dirE, RENAME_SWAP);
-        int ee = errno;
-        if (rr == 0) atomic_fetch_add(&g_v7_sw_ok, 1);
-        else if (ee == ENOENT) atomic_fetch_add(&g_v7_sw_enoent, 1);
-        else { atomic_fetch_add(&g_v7_sw_other, 1); atomic_store(&g_v7_rc, ee); }
-        atomic_fetch_add(&g_v7_done, 1);
-    }
-    return NULL;
-}
-
-static void *v7_observer_worker(void *arg) {
-    int id = (int)(intptr_t)arg;
-    char fD[PATH_MAX], fE[PATH_MAX], oD[PATH_MAX], oE[PATH_MAX];
-    snprintf(fD, sizeof fD, "%s/._f000", g_v7_dirD);
-    snprintf(fE, sizeof fE, "%s/._f000", g_v7_dirE);
-    snprintf(oD, sizeof oD, "%s/._ob%d", g_v7_dirD, id);
-    snprintf(oE, sizeof oE, "%s/._ob%d", g_v7_dirE, id);
-    int last = 0;
-    for (;;) {
-        int g = atomic_load(&g_v7_go);
-        if (g == last) {
-            if (atomic_load(&g_v7_wstop)) break;
-            usleep(30);
-            continue;
-        }
-        last = g;
-        // A burst of path lookups / O_UNIQUE opens / create+unlink inside D and E
-        for (int k = 0; k < 6; k++) {
-            int fd = open(fD, O_RDONLY | O_UNIQUE);
-            if (fd >= 0) close(fd);
-            struct stat st;
-            stat(fE, &st);
-            fd = open(fE, O_RDONLY | O_UNIQUE);
-            if (fd >= 0) close(fd);
-            stat(fD, &st);
-            fd = open(oD, O_CREAT | O_RDWR | O_TRUNC, 0600);
-            if (fd >= 0) close(fd);
-            unlink(oD);
-            fd = open(oE, O_CREAT | O_RDWR | O_TRUNC, 0600);
-            if (fd >= 0) close(fd);
-            unlink(oE);
-            atomic_fetch_add(&g_v7_obs_ops, 1);
-        }
-        atomic_fetch_add(&g_v7_done, 1);
-    }
-    return NULL;
-}
-
-static int v7_exists(const char *p) {
-    struct stat st;
-    return stat(p, &st) == 0;
-}
-
-static void *v7_spray_worker(void *arg) {
-    int id = (int)(intptr_t)arg;
-    char base[PATH_MAX], p1[PATH_MAX], p2[PATH_MAX], f1[PATH_MAX];
-    snprintf(base, sizeof base, "%s/s%d", g_v7_spray_base, id);
-    mkdir(base, 0700);
-    unsigned n = (unsigned)id * 29u + 3u;
-    for (;;) {
-        if (atomic_load(&g_v7_spray_stop)) break;
-        for (int k = 0; k < 8; k++) {
-            n = n * 1103515245u + 12345u;
-            int a = (int)((n >> 16) & 0x1f);
-            snprintf(p1, sizeof p1, "%s/a%02d", base, a);
-            snprintf(p2, sizeof p2, "%s/b%02d", base, a);
-            snprintf(f1, sizeof f1, "%s/f%02d", base, a);
-            mkdir(p1, 0700);
-            int fd = open(f1, O_CREAT | O_RDWR | O_TRUNC, 0600);
-            if (fd >= 0) { write(fd, "x", 1); close(fd); }
-            rename(p1, p2);
-            rename(p2, p1);
-            unlink(f1);
-            rmdir(p1);
-            rmdir(p2);
-        }
-        usleep(20);
+        if (rr == 0) atomic_fetch_add(&g_v8_conn_ok, 1);
+        else if (ee != EISCONN && ee != EOPNOTSUPP && ee != EALREADY) atomic_fetch_add(&g_v8_conn_other, 1);
+        atomic_fetch_add(&g_v8_done, 1);
     }
     return NULL;
 }
 
 void ProbeVNLinkRace(void) {
     NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-    if (!docs.count) { [[ProbeLog shared] log:@"vnrace7: no Documents"]; return; }
-    NSString *base = [docs[0] stringByAppendingPathComponent:@"vnlink_race7"];
+    if (!docs.count) { [[ProbeLog shared] log:@"probe8: no Documents"]; return; }
+    NSString *base = [docs[0] stringByAppendingPathComponent:@"probe8"];
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm removeItemAtPath:base error:nil];
     [fm createDirectoryAtPath:base withIntermediateDirectories:YES attributes:nil error:nil];
 
-    snprintf(g_v7_spray_base, sizeof g_v7_spray_base, "%s/spray", base.UTF8String);
-    mkdir(g_v7_spray_base, 0700);
-    snprintf(g_v7_dirD, sizeof g_v7_dirD, "%s/d", base.UTF8String);
-    snprintf(g_v7_dirE, sizeof g_v7_dirE, "%s/e", base.UTF8String);
+    snprintf(g_v8_file, sizeof g_v8_file, "%s/f", base.UTF8String);
+    snprintf(g_v8_file2, sizeof g_v8_file2, "%s/f2", base.UTF8String);
+    snprintf(g_v8_link, sizeof g_v8_link, "%s/g", base.UTF8String);
 
-    [[ProbeLog shared] log:@"vnrace7: start (v7) rmdir vs swap overlap + lookup/O_UNIQUE observers + spray"];
+    [[ProbeLog shared] log:@"probe8: start (v8) O_UNIQUE vs link/rename churn + PF_SYSTEM kern_control test"];
 
-    atomic_store(&g_v7_spray_stop, 0);
-    pthread_t spray[V7_SPRAY_THREADS];
-    int spray_n = 0;
-    for (int i = 0; i < V7_SPRAY_THREADS; i++) {
-        if (pthread_create(&spray[i], NULL, v7_spray_worker, (void *)(intptr_t)i) == 0) spray_n++;
-    }
-
-    v7_reset_phase();
-    v7_reset_epoch_counters();
-    pthread_t rth, sth, oth[V7_OBSERVERS];
-    int rs = (pthread_create(&rth, NULL, v7_rmdir_worker, NULL) == 0);
-    int ss = (pthread_create(&sth, NULL, v7_swap_worker, NULL) == 0);
-    int os = 0;
-    for (int i = 0; i < V7_OBSERVERS; i++) {
-        if (pthread_create(&oth[i], NULL, v7_observer_worker, (void *)(intptr_t)i) == 0) os++;
-    }
-    int total = rs + ss + os;
-    [[ProbeLog shared] log:@"vnrace7: workers rmdir=%d swap=%d observers=%d spray=%d", rs, ss, os, spray_n];
-
-    int epoch = 0, aborted = 0, stall = 0;
-    int c_overlap = 0, c_serial_swap = 0, c_rmdir_first = 0, c_other = 0;
-    int d_epochs[V7_DELAY_COUNT] = {0}, d_overlap[V7_DELAY_COUNT] = {0}, d_serial[V7_DELAY_COUNT] = {0}, d_rmfirst[V7_DELAY_COUNT] = {0};
-    int logged_overlap = 0, logged_unexp = 0;
-    long tot_rm_ok = 0, tot_rm_eno = 0, tot_rm_ot = 0, tot_sw_ok = 0, tot_sw_eno = 0, tot_sw_ot = 0;
-    long tot_obs_ops = 0;
-    double t0 = vnl_now(), tlast = t0;
-
-    while (total > 0) {
-        double now = vnl_now();
-        if (now - t0 >= V7_SECS) break;
-        vnl_wipe_orphans(g_v7_dirD, V7_ORPHANS);
-        vnl_wipe_orphans(g_v7_dirE, V7_ORPHANS);
-        mkdir(g_v7_dirD, 0700); vnl_fill_orphans(g_v7_dirD, V7_ORPHANS);
-        mkdir(g_v7_dirE, 0700); vnl_fill_orphans(g_v7_dirE, V7_ORPHANS);
-        v7_reset_epoch_counters();
-        int di = epoch % V7_DELAY_COUNT;
-        int delay = v7_delays_us[di];
-        atomic_store(&g_v7_delay_us, delay);
-        atomic_store(&g_v7_done, 0);
-        epoch++;
-        double tg = vnl_now();
-        atomic_store(&g_v7_go, epoch);
-        while (atomic_load(&g_v7_done) < total && (vnl_now() - tg) < V7_DONE_TIMEOUT) usleep(100);
-        double dur = (vnl_now() - tg) * 1e6;
-        if (atomic_load(&g_v7_done) < total) {
-            [[ProbeLog shared] log:@"vnrace7: STALL epoch=%d done=%d/%d delay=%dus after %.1fs",
-                epoch, atomic_load(&g_v7_done), total, delay, V7_DONE_TIMEOUT];
-            stall = 1; aborted = 1; break;
+    // ================= Phase A: O_UNIQUE open vs link/unlink/rename churn ====
+    {
+        vnl_create(g_v8_file, 1);
+        atomic_store(&g_v8_stop, 0);
+        atomic_store(&g_v8_ou_ok, 0); atomic_store(&g_v8_ou_cap, 0);
+        atomic_store(&g_v8_ou_noent, 0); atomic_store(&g_v8_ou_other, 0);
+        atomic_store(&g_v8_link_ok, 0); atomic_store(&g_v8_unlink_ok, 0);
+        atomic_store(&g_v8_ren_ok, 0); atomic_store(&g_v8_churn_other, 0);
+        pthread_t th[V8_OU_WORKERS + V8_CHURN_WORKERS];
+        int n = 0;
+        for (int i = 0; i < V8_OU_WORKERS; i++) {
+            if (pthread_create(&th[n], NULL, v8_ou_worker, NULL) == 0) n++;
         }
-        int rmo = atomic_load(&g_v7_rm_ok);
-        int rmno = atomic_load(&g_v7_rm_enoent);
-        int rmot = atomic_load(&g_v7_rm_other);
-        int swok = atomic_load(&g_v7_sw_ok);
-        int swno = atomic_load(&g_v7_sw_enoent);
-        int swot = atomic_load(&g_v7_sw_other);
-        int rcerr = atomic_load(&g_v7_rc);
-        int oobs = atomic_load(&g_v7_obs_ops);
-        int ooth = atomic_load(&g_v7_obs_other);
-        tot_rm_ok += rmo; tot_rm_eno += rmno; tot_rm_ot += rmot;
-        tot_sw_ok += swok; tot_sw_eno += swno; tot_sw_ot += swot;
-        tot_obs_ops += oobs;
-        d_epochs[di]++;
-        int exD = v7_exists(g_v7_dirD), exE = v7_exists(g_v7_dirE);
-        if (rmo >= 1 && swok >= 1 && exD && exE) {
-            c_overlap++; d_overlap[di]++;
-            if (logged_overlap < 20) {
-                logged_overlap++;
-                [[ProbeLog shared] log:@"vnrace7: OVERLAP epoch=%d delay=%dus rm_ok=%d sw_ok=%d obs_ops=%d exists{D=%d,E=%d} dur=%.0fus",
-                    epoch, delay, rmo, swok, oobs, exD, exE, dur];
+        for (int i = 0; i < V8_CHURN_WORKERS; i++) {
+            if (pthread_create(&th[n], NULL, v8_churn_worker, NULL) == 0) n++;
+        }
+        [[ProbeLog shared] log:@"probe8: phaseA O_UNIQUE workers=%d churn=%d max=%.0fs",
+            V8_OU_WORKERS, V8_CHURN_WORKERS, V8A_SECS];
+        double t0 = vnl_now(), tlast = t0;
+        while (vnl_now() - t0 < V8A_SECS) {
+            usleep(200000);
+            double tl = vnl_now();
+            if (tl - tlast >= 4.0) {
+                tlast = tl;
+                [[ProbeLog shared] log:@"probe8: phaseA t=%.0fs ou{ok=%d,notcap=%d,enoent=%d,other=%d} churn{link=%d,unlink=%d,ren=%d}",
+                    tl - t0, atomic_load(&g_v8_ou_ok), atomic_load(&g_v8_ou_cap),
+                    atomic_load(&g_v8_ou_noent), atomic_load(&g_v8_ou_other),
+                    atomic_load(&g_v8_link_ok), atomic_load(&g_v8_unlink_ok), atomic_load(&g_v8_ren_ok)];
             }
-        } else if (rmo >= 1 && swok >= 1 && !(exD && exE)) {
-            c_serial_swap++; d_serial[di]++;
-        } else if (rmo >= 1 && swok == 0) {
-            c_rmdir_first++; d_rmfirst[di]++;
-        } else {
-            c_other++;
         }
-        if ((rmot || swot || ooth) && logged_unexp < 20) {
-            logged_unexp++;
-            [[ProbeLog shared] log:@"vnrace7: UNEXPECTED epoch=%d delay=%dus rm{ok=%d,eno=%d,ot=%d} sw{ok=%d,eno=%d,ot=%d} obs_other=%d rc=%d exD=%d exE=%d",
-                epoch, delay, rmo, rmno, rmot, swok, swno, swot, ooth, rcerr, exD, exE];
-        }
-        if (epoch <= 3) {
-            [[ProbeLog shared] log:@"vnrace7: sample epoch=%d delay=%dus rm{ok=%d,eno=%d} sw{ok=%d,eno=%d} obs_ops=%d exists{D=%d,E=%d} dur=%.0fus",
-                epoch, delay, rmo, rmno, swok, swno, oobs, exD, exE, dur];
-        }
-        // cleanup any observer marker files, then orphans and dirs
-        char q[PATH_MAX];
-        for (int i = 0; i < V7_OBSERVERS; i++) {
-            snprintf(q, sizeof q, "%s/._ob%d", g_v7_dirD, i); unlink(q);
-            snprintf(q, sizeof q, "%s/._ob%d", g_v7_dirE, i); unlink(q);
-        }
-        vnl_wipe_orphans(g_v7_dirD, V7_ORPHANS);
-        vnl_wipe_orphans(g_v7_dirE, V7_ORPHANS);
-        double tl = vnl_now();
-        if (tl - tlast >= 5.0) {
-            tlast = tl;
-            [[ProbeLog shared] log:@"vnrace7: t=%.0fs epoch=%d overlap=%d serial_swap=%d rmdir_first=%d other=%d tot_rm{ok=%ld,eno=%ld} tot_sw{ok=%ld,eno=%ld} obs_ops=%ld",
-                tl - t0, epoch, c_overlap, c_serial_swap, c_rmdir_first, c_other,
-                tot_rm_ok, tot_rm_eno, tot_sw_ok, tot_sw_eno, tot_obs_ops];
-        }
+        atomic_store(&g_v8_stop, 1);
+        for (int i = 0; i < n; i++) pthread_join(th[i], NULL);
+        [[ProbeLog shared] log:@"probe8: phaseA done ou{ok=%d,notcap=%d,enoent=%d,other=%d} churn{link=%d,unlink=%d,ren=%d}",
+            atomic_load(&g_v8_ou_ok), atomic_load(&g_v8_ou_cap),
+            atomic_load(&g_v8_ou_noent), atomic_load(&g_v8_ou_other),
+            atomic_load(&g_v8_link_ok), atomic_load(&g_v8_unlink_ok), atomic_load(&g_v8_ren_ok)];
+        unlink(g_v8_file); unlink(g_v8_file2); unlink(g_v8_link);
     }
 
-    atomic_store(&g_v7_wstop, 1);
-    if (!aborted && total > 0) {
-        if (rs) pthread_join(rth, NULL);
-        if (ss) pthread_join(sth, NULL);
-        for (int i = 0; i < os; i++) pthread_join(oth[i], NULL);
-    } else if (aborted) {
-        [[ProbeLog shared] log:@"vnrace7: stall path - not joining stuck threads"];
+    // ================= Phase B: PF_SYSTEM SYSPROTO_CONTROL enumeration ======
+    int ids[8]; int nids = 0;
+    int n_sock_fail = 0, n_enoent = 0, n_eperm = 0, n_eacces = 0, n_eproto = 0, n_other = 0;
+    [[ProbeLog shared] log:@"probe8: phaseB enumerate PF_SYSTEM SYSPROTO_CONTROL ids 1..%d", V8_MAX_IDS];
+    for (int id = 1; id <= V8_MAX_IDS; id++) {
+        int fd = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
+        if (fd < 0) { n_sock_fail++; if (n_sock_fail <= 3) [[ProbeLog shared] log:@"probe8: socket(PF_SYSTEM) fail errno=%d(%s)", errno, strerror(errno)]; continue; }
+        struct sockaddr_ctl sc;
+        memset(&sc, 0, sizeof sc);
+        sc.sc_len = sizeof sc;
+        sc.sc_family = AF_SYSTEM;
+        sc.ss_sysaddr = AF_SYS_CONTROL;
+        sc.sc_id = (u_int32_t)id;
+        sc.sc_unit = 0;
+        errno = 0;
+        int r = connect(fd, (struct sockaddr *)&sc, sizeof sc);
+        int ee = errno;
+        if (r == 0) {
+            if (nids < 8) ids[nids++] = id;
+            [[ProbeLog shared] log:@"probe8: KCTL REACHABLE id=%d unit=0 connect=0", id];
+        } else if (ee == ENOENT) n_enoent++;
+        else if (ee == EPERM) n_eperm++;
+        else if (ee == EACCES) n_eacces++;
+        else if (ee == EPROTOTYPE) n_eproto++;
+        else { n_other++; if (n_other <= 10) [[ProbeLog shared] log:@"probe8: kctl id=%d connect errno=%d(%s)", id, ee, strerror(ee)]; }
+        close(fd);
     }
-    atomic_store(&g_v7_spray_stop, 1);
-    for (int i = 0; i < spray_n; i++) pthread_join(spray[i], NULL);
+    [[ProbeLog shared] log:@"probe8: phaseB done socket_fail=%d reachable=%d enoent=%d eperm=%d eacces=%d eproto=%d other=%d",
+        n_sock_fail, nids, n_enoent, n_eperm, n_eacces, n_eproto, n_other];
 
-    [[ProbeLog shared] log:@"vnrace7: done epochs=%d overlap=%d serial_swap=%d rmdir_first=%d other=%d stalled=%d tot_rm{ok=%ld,eno=%ld,ot=%ld} tot_sw{ok=%ld,eno=%ld,ot=%ld} obs_ops=%ld",
-        epoch, c_overlap, c_serial_swap, c_rmdir_first, c_other, stall,
-        tot_rm_ok, tot_rm_eno, tot_rm_ot, tot_sw_ok, tot_sw_eno, tot_sw_ot, tot_obs_ops];
-    for (int i = 0; i < V7_DELAY_COUNT; i++) {
-        if (d_epochs[i]) [[ProbeLog shared] log:@"vnrace7: delay=%dus epochs=%d overlap=%d serial_swap=%d rmdir_first=%d",
-            v7_delays_us[i], d_epochs[i], d_overlap[i], d_serial[i], d_rmfirst[i]];
+    // ================= Phase C: concurrent connect() on same PF_SYSTEM socket
+    if (nids > 0) {
+        int use_ids[4]; int nu = 0;
+        for (int i = 0; i < nids && nu < 4; i++) use_ids[nu++] = ids[i];
+        [[ProbeLog shared] log:@"probe8: phaseC racing %d connect workers per epoch on accessible ids=%d,%d,%d,%d max=%.0fs",
+            V8_CTL_WORKERS, use_ids[0], nu > 1 ? use_ids[1] : 0, nu > 2 ? use_ids[2] : 0, nu > 3 ? use_ids[3] : 0, V8B_SECS];
+
+        pthread_t cth[V8_CTL_WORKERS];
+        int cstarted = 0;
+        atomic_store(&g_v8_stop, 0);
+        atomic_store(&g_v8_go, 0);
+        atomic_store(&g_v8_done, 0);
+        atomic_store(&g_v8_fd, -1);
+        atomic_store(&g_v8_conn_ok, 0); atomic_store(&g_v8_conn_other, 0);
+        for (int i = 0; i < V8_CTL_WORKERS; i++) {
+            if (pthread_create(&cth[i], NULL, v8_connect_worker, NULL) == 0) cstarted++;
+        }
+        long epochs = 0;
+        double t0 = vnl_now(), tlast = t0;
+        int cur = 0;
+        while (cstarted > 0 && (vnl_now() - t0) < V8B_SECS) {
+            int id = use_ids[cur % nu]; cur++;
+            int fd = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
+            if (fd < 0) { usleep(1000); continue; }
+            memset(&g_v8_sc, 0, sizeof g_v8_sc);
+            g_v8_sc.sc_len = sizeof g_v8_sc;
+            g_v8_sc.sc_family = AF_SYSTEM;
+            g_v8_sc.ss_sysaddr = AF_SYS_CONTROL;
+            g_v8_sc.sc_id = (u_int32_t)id;
+            g_v8_sc.sc_unit = 0;
+            atomic_store(&g_v8_fd, fd);
+            atomic_store(&g_v8_done, 0);
+            epochs++;
+            atomic_store(&g_v8_go, (int)epochs);
+            double tg = vnl_now();
+            while (atomic_load(&g_v8_done) < cstarted && (vnl_now() - tg) < V8_DONE_TIMEOUT) usleep(50);
+            if (atomic_load(&g_v8_done) < cstarted) {
+                [[ProbeLog shared] log:@"probe8: phaseC STALL epoch=%ld done=%d/%d id=%d",
+                    epochs, atomic_load(&g_v8_done), cstarted, id];
+                atomic_store(&g_v8_stop, 1);
+                break;
+            }
+            close(fd);
+            double tl = vnl_now();
+            if (tl - tlast >= 4.0) {
+                tlast = tl;
+                [[ProbeLog shared] log:@"probe8: phaseC t=%.0fs epochs=%ld conn_ok=%d conn_other=%d",
+                    tl - t0, epochs, atomic_load(&g_v8_conn_ok), atomic_load(&g_v8_conn_other)];
+            }
+        }
+        atomic_store(&g_v8_stop, 1);
+        for (int i = 0; i < cstarted; i++) pthread_join(cth[i], NULL);
+        [[ProbeLog shared] log:@"probe8: phaseC done epochs=%ld conn_ok=%d conn_other=%d",
+            epochs, atomic_load(&g_v8_conn_ok), atomic_load(&g_v8_conn_other)];
+    } else {
+        [[ProbeLog shared] log:@"probe8: phaseC skipped (no reachable kern_control) - connect() race not run"];
     }
 
+    [[ProbeLog shared] log:@"probe8: done"];
     [fm removeItemAtPath:base error:nil];
 }
