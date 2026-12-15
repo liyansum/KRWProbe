@@ -228,6 +228,7 @@ void ProbeVNLink(void) {
 // stored hits 0 while attached (chain VERIFY).
 
 #include <sys/mman.h>
+#include <sched.h>
 
 #define SYS_NECP_OPEN 501
 #define SYS_NECP_CLIENT_ACTION 502
@@ -254,7 +255,21 @@ static atomic_long g_p15_rm_client_ok, g_p15_rm_client_err;
 static atomic_long g_p15_cycles, g_p15_sched_calls, g_p15_bogus_ok, g_p15_sched_other;
 static atomic_long g_p15_hot_add_ok, g_p15_hot_add_stats, g_p15_hot_add_err, g_p15_hot_rm_ok, g_p15_hot_rm_err;
 static uint8_t g_p15_hot_cid[16];
-static pthread_barrier_t g_p15_bar_a, g_p15_bar_b;
+static atomic_int g_p15_bar_arrive;
+static atomic_int g_p15_bar_epoch;
+
+static void p15_barrier_wait(int nthreads) {
+    int my_epoch = atomic_load(&g_p15_bar_epoch);
+    if (atomic_fetch_add(&g_p15_bar_arrive, 1) == nthreads - 1) {
+        atomic_store(&g_p15_bar_arrive, 0);
+        atomic_fetch_add(&g_p15_bar_epoch, 1);
+    } else {
+        int spins = 0;
+        while (atomic_load(&g_p15_bar_epoch) == my_epoch) {
+            if ((++spins & 0x3f) == 0) sched_yield();
+        }
+    }
+}
 
 static int p15_uuid_nonzero(const uint8_t *p) {
     for (int i = 0; i < 16; i++) {
@@ -422,13 +437,13 @@ static void *p15_hot_worker(void *arg) {
         } else {
             atomic_fetch_add(&g_p15_hot_add_err, 1);
         }
-        pthread_barrier_wait(&g_p15_bar_a);
+        p15_barrier_wait(P15_HOT_THREADS);
         if (p15_uuid_nonzero(regid)) {
             long rr = p15_remove_flow(fd, regid);
             if (rr == 0) atomic_fetch_add(&g_p15_hot_rm_ok, 1);
             else atomic_fetch_add(&g_p15_hot_rm_err, 1);
         }
-        pthread_barrier_wait(&g_p15_bar_b);
+        p15_barrier_wait(P15_HOT_THREADS);
         if (atomic_load(&g_p15_stop)) break;
     }
     return NULL;
@@ -578,8 +593,8 @@ void ProbeVNLinkRace(void) {
             [[ProbeLog shared] log:@"probe15: B%d fd=%d dur=%.1fs retain_workers=%d pre_flow=%d hot_client=%d(errno=%d) hot_threads=%d",
                 attempt, fd, dur, P15_RETAIN_WORKERS, pre_ok, hot_ok, eh, P15_HOT_THREADS];
 
-            pthread_barrier_init(&g_p15_bar_a, NULL, P15_HOT_THREADS);
-            pthread_barrier_init(&g_p15_bar_b, NULL, P15_HOT_THREADS);
+            atomic_store(&g_p15_bar_arrive, 0);
+            atomic_store(&g_p15_bar_epoch, 0);
 
             pthread_t rth[P15_RETAIN_WORKERS];
             int rstarted = 0;
@@ -615,8 +630,6 @@ void ProbeVNLinkRace(void) {
             atomic_store(&g_p15_stop, 241);
             for (int i = 0; i < rstarted; i++) pthread_join(rth[i], NULL);
             for (int i = 0; i < hstarted; i++) pthread_join(hth[i], NULL);
-            pthread_barrier_destroy(&g_p15_bar_a);
-            pthread_barrier_destroy(&g_p15_bar_b);
 
             [[ProbeLog shared] log:@"probe15: B%d churn done hot{add=%ld,stats=%ld,aerr=%ld,rm=%ld,rerr=%ld} ret{cyc=%ld,af=%ld,rf=%ld}",
                 attempt,
