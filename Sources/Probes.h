@@ -5,6 +5,7 @@ NS_ASSUME_NONNULL_BEGIN
 void ProbeEnv(void);
 void ProbeReach(void);
 void ProbeVNLink(void);
+void ProbeVNLinkRace(void);
 void ProbeNECP(void);
 void ProbeAgentStart(void);
 void ProbeAgentQueue(void);

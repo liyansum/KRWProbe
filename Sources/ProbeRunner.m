@@ -23,7 +23,8 @@
     return @[ @"avd_decode", @"iosurface_uaf", @"f1oob", @"iogpu_race",
               @"jpeg_sweep", @"gpu_pressure", @"gpu_uaf_churn", @"gpu_purge_evict", @"scaler_sync", @"scaler_ovf_a", @"scaler_tileext", @"scaler_compressed",
               @"scaler_shape", @"scaler_alias_a", @"scaler_alias_b",
-              @"vt_ps11_1080_10_check", @"vt_ps11_1080_21_check" ];
+              @"vt_ps11_1080_10_check", @"vt_ps11_1080_21_check",
+              @"vnlink_race" ];
 }
 
 - (NSArray<NSString *> *)aneNames {
@@ -182,6 +183,7 @@ static NSString *QueueStamp(void) {
     if ([name isEqualToString:@"dump_fw"])             { ProbeDumpFrameworks(); return; }
     if ([name isEqualToString:@"necp"])                { ProbeNECP(); return; }
     if ([name isEqualToString:@"vnlink"])              { ProbeVNLink(); return; }
+    if ([name isEqualToString:@"vnlink_race"])         { ProbeVNLinkRace(); return; }
     if ([name isEqualToString:@"jpeg_sweep"])          { ProbeJPEG_Sweep(); return; }
     if ([name isEqualToString:@"gpu_env"])             { ProbeGPUEnv(); return; }
     if ([name isEqualToString:@"gpu_pressure"])        { ProbeGPUPressure(); return; }
