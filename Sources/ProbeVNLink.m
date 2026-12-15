@@ -225,55 +225,60 @@ void ProbeVNLink(void) {
 // distinguishable panic at close ("nai->nai_use_count > 0"), proving the
 // actual premature free/UAF (not just the attached-chain assertion).
 //
-// Setup per attempt: BALL=10 persistent single-flow clients with stats
-// (never touched during churn) + 3 flow-cycle workers (each leaves 1 live
-// flow) = 13 live flows; 3 client-cycle workers (ADD client, 4x stats flows,
-// REMOVE client; they finish each cycle before checking stop, so they leave
-// no live client); 2 scheduler workers (bogus REMOVE, arms 10s reap callout
-// whenever use_count==3).  Churn durations {1.0, 2.0, 3.5, 5.0}s across 4
-// attempts; after stop+join, log and close(fd).  D=0 -> clean close; D>=1
-// (and stored>=2) -> premature free then stale-release VERIFY at close.
+// Setup per attempt: 8 persistent ballast clients x 4 stats flows each = 32
+// long-lived flow refs (never touched during churn) + 3 flow-cycle workers
+// (each leaves 1 live flow) = 35 live flows; 3 client-cycle workers (ADD
+// client, 4x stats flows, REMOVE client; they finish each cycle before
+// checking stop, so they leave no live client); 2 scheduler workers (bogus
+// REMOVE).  The 35 ballast flow refs keep stored use_count far above 1 during
+// the longer churn, preventing the attached-release-at-0 chain VERIFY panic
+// while lost updates accumulate.  Churn durations {8.0, 12.0, 16.0, 20.0}s
+// across 4 attempts; after stop+join, log and close(fd).  If D<=0 at close ->
+// clean close (leak on overcount); if D>=1 (and stored>=2) -> base refs
+// released, chain cleared, flow releases hit 0 and zfree nai, then the next
+// stale flow release reads freed nai+0x60==0 -> VERIFY(nai_use_count > 0).
 
 #define SYS_NECP_OPEN 501
 #define SYS_NECP_CLIENT_ACTION 502
 
-#define P12_STATS_SIZE 168u
-#define P12_CCLIENT_FLOWS 4
-#define P12_BALL 10
-#define P12_NCLIENT_WORKERS 3
-#define P12_NFLOW_WORKERS 3
-#define P12_NSCHED 2
-#define P12_NWORKERS (P12_NCLIENT_WORKERS + P12_NFLOW_WORKERS + P12_NSCHED)
-#define P12_OFF_FLOW P12_NCLIENT_WORKERS
-#define P12_OFF_SCHED (P12_OFF_FLOW + P12_NFLOW_WORKERS)
+#define P13_STATS_SIZE 168u
+#define P13_CCLIENT_FLOWS 4
+#define P13_BALL_CLIENTS 8
+#define P13_BALL_FLOWS 4
+#define P13_NCLIENT_WORKERS 3
+#define P13_NFLOW_WORKERS 3
+#define P13_NSCHED 2
+#define P13_NWORKERS (P13_NCLIENT_WORKERS + P13_NFLOW_WORKERS + P13_NSCHED)
+#define P13_OFF_FLOW P13_NCLIENT_WORKERS
+#define P13_OFF_SCHED (P13_OFF_FLOW + P13_NFLOW_WORKERS)
 
-struct p12_warg {
+struct p13_warg {
     int kind;
     int idx;
     uint8_t cid[16];
     uint8_t regid[16];
 };
 
-static atomic_int g_p12_stop;
-static atomic_int g_p12_fd;
-static atomic_long g_p12_add_client_ok, g_p12_add_client_err;
-static atomic_long g_p12_add_flow_ok, g_p12_add_flow_stats, g_p12_add_flow_err;
-static atomic_long g_p12_rm_flow_ok, g_p12_rm_flow_err;
-static atomic_long g_p12_rm_client_ok, g_p12_rm_client_err;
-static atomic_long g_p12_cycles, g_p12_sched_calls, g_p12_bogus_ok, g_p12_sched_other;
+static atomic_int g_p13_stop;
+static atomic_int g_p13_fd;
+static atomic_long g_p13_add_client_ok, g_p13_add_client_err;
+static atomic_long g_p13_add_flow_ok, g_p13_add_flow_stats, g_p13_add_flow_err;
+static atomic_long g_p13_rm_flow_ok, g_p13_rm_flow_err;
+static atomic_long g_p13_rm_client_ok, g_p13_rm_client_err;
+static atomic_long g_p13_cycles, g_p13_sched_calls, g_p13_bogus_ok, g_p13_sched_other;
 
-static int p12_uuid_nonzero(const uint8_t *p) {
+static int p13_uuid_nonzero(const uint8_t *p) {
     for (int i = 0; i < 16; i++) {
         if (p[i]) return 1;
     }
     return 0;
 }
 
-static int p12_uuid_equal(const uint8_t *a, const uint8_t *b) {
+static int p13_uuid_equal(const uint8_t *a, const uint8_t *b) {
     return memcmp(a, b, 16) == 0;
 }
 
-static long p12_add_client(int fd, uint8_t *cid) {
+static long p13_add_client(int fd, uint8_t *cid) {
     memset(cid, 0, 16);
     uint8_t params[9];
     params[0] = 250;                 // NECP_CLIENT_PARAMETER_FLAGS
@@ -285,13 +290,13 @@ static long p12_add_client(int fd, uint8_t *cid) {
     return syscall(SYS_NECP_CLIENT_ACTION, fd, 1, cid, (size_t)16, params, (size_t)9);
 }
 
-static long p12_add_flow(int fd, const uint8_t *cid, uint8_t *buf) {
+static long p13_add_flow(int fd, const uint8_t *cid, uint8_t *buf) {
     memset(buf, 0, 60);
     uint16_t flags = 0;
     uint16_t sc = 1;
     memcpy(buf + 32, &flags, 2);
     memcpy(buf + 34, &sc, 2);
-    uint32_t st = 1, sv = 1, ss = P12_STATS_SIZE;   // TCP, ver 1, size 168
+    uint32_t st = 1, sv = 1, ss = P13_STATS_SIZE;   // TCP, ver 1, size 168
     memcpy(buf + 36, &st, 4);
     memcpy(buf + 40, &sv, 4);
     memcpy(buf + 44, &ss, 4);
@@ -299,17 +304,17 @@ static long p12_add_flow(int fd, const uint8_t *cid, uint8_t *buf) {
     return syscall(SYS_NECP_CLIENT_ACTION, fd, 17, cid, (size_t)16, buf, (size_t)60);
 }
 
-static long p12_remove_flow(int fd, const uint8_t *regid) {
+static long p13_remove_flow(int fd, const uint8_t *regid) {
     errno = 0;
     return syscall(SYS_NECP_CLIENT_ACTION, fd, 18, regid, (size_t)16, NULL, (size_t)0);
 }
 
-static long p12_remove_client(int fd, const uint8_t *cid) {
+static long p13_remove_client(int fd, const uint8_t *cid) {
     errno = 0;
     return syscall(SYS_NECP_CLIENT_ACTION, fd, 2, cid, (size_t)16, NULL, (size_t)0);
 }
 
-static long p12_remove_bogus(int fd) {
+static long p13_remove_bogus(int fd) {
     static const uint8_t bogus[16] = {
         0xde, 0xad, 0xbe, 0xef, 0x11, 0x22, 0x33, 0x44,
         0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc
@@ -318,148 +323,148 @@ static long p12_remove_bogus(int fd) {
     return syscall(SYS_NECP_CLIENT_ACTION, fd, 2, bogus, (size_t)16, NULL, (size_t)0);
 }
 
-static void *p12_worker(void *arg) {
-    struct p12_warg *wa = (struct p12_warg *)arg;
-    int fd = atomic_load(&g_p12_fd);
+static void *p13_worker(void *arg) {
+    struct p13_warg *wa = (struct p13_warg *)arg;
+    int fd = atomic_load(&g_p13_fd);
 
     if (wa->kind == 0) {
         // client-cycle: ADD client, 4 stats flows, REMOVE client
-        while (!atomic_load(&g_p12_stop)) {
+        while (!atomic_load(&g_p13_stop)) {
             uint8_t cid[16];
-            long r = p12_add_client(fd, cid);
+            long r = p13_add_client(fd, cid);
             int e = errno;
             if (r != 0) {
-                atomic_fetch_add(&g_p12_add_client_err, 1);
+                atomic_fetch_add(&g_p13_add_client_err, 1);
                 if (e == ENOENT || e == EINVAL || e == EBADF) usleep(20);
                 continue;
             }
-            atomic_fetch_add(&g_p12_add_client_ok, 1);
-            for (int k = 0; k < P12_CCLIENT_FLOWS; k++) {
+            atomic_fetch_add(&g_p13_add_client_ok, 1);
+            for (int k = 0; k < P13_CCLIENT_FLOWS; k++) {
                 uint8_t buf[60];
-                long fr = p12_add_flow(fd, cid, buf);
+                long fr = p13_add_flow(fd, cid, buf);
                 if (fr == 0) {
-                    atomic_fetch_add(&g_p12_add_flow_ok, 1);
+                    atomic_fetch_add(&g_p13_add_flow_ok, 1);
                     uint64_t su = 0;
                     memcpy(&su, buf + 52, 8);
-                    if (su) atomic_fetch_add(&g_p12_add_flow_stats, 1);
+                    if (su) atomic_fetch_add(&g_p13_add_flow_stats, 1);
                 } else {
-                    atomic_fetch_add(&g_p12_add_flow_err, 1);
+                    atomic_fetch_add(&g_p13_add_flow_err, 1);
                     break;
                 }
             }
-            long rr = p12_remove_client(fd, cid);
-            if (rr == 0) atomic_fetch_add(&g_p12_rm_client_ok, 1);
-            else atomic_fetch_add(&g_p12_rm_client_err, 1);
-            atomic_fetch_add(&g_p12_cycles, 1);
+            long rr = p13_remove_client(fd, cid);
+            if (rr == 0) atomic_fetch_add(&g_p13_rm_client_ok, 1);
+            else atomic_fetch_add(&g_p13_rm_client_err, 1);
+            atomic_fetch_add(&g_p13_cycles, 1);
         }
     } else if (wa->kind == 1) {
         // flow-cycle on persistent client: REMOVE_FLOW, ADD_FLOW(+stats)
-        int have = p12_uuid_nonzero(wa->regid);
-        while (!atomic_load(&g_p12_stop)) {
+        int have = p13_uuid_nonzero(wa->regid);
+        while (!atomic_load(&g_p13_stop)) {
             if (have) {
-                long rr = p12_remove_flow(fd, wa->regid);
+                long rr = p13_remove_flow(fd, wa->regid);
                 int re = errno;
                 if (rr == 0) {
-                    atomic_fetch_add(&g_p12_rm_flow_ok, 1);
+                    atomic_fetch_add(&g_p13_rm_flow_ok, 1);
                     have = 0;
                 } else {
-                    atomic_fetch_add(&g_p12_rm_flow_err, 1);
+                    atomic_fetch_add(&g_p13_rm_flow_err, 1);
                     if (re == ENOENT) have = 0;
                     else { usleep(20); continue; }
                 }
             }
             uint8_t buf[60];
-            long fr = p12_add_flow(fd, wa->cid, buf);
+            long fr = p13_add_flow(fd, wa->cid, buf);
             int fe = errno;
             if (fr == 0) {
-                atomic_fetch_add(&g_p12_add_flow_ok, 1);
+                atomic_fetch_add(&g_p13_add_flow_ok, 1);
                 uint64_t su = 0;
                 memcpy(&su, buf + 52, 8);
-                if (su) atomic_fetch_add(&g_p12_add_flow_stats, 1);
+                if (su) atomic_fetch_add(&g_p13_add_flow_stats, 1);
                 memcpy(wa->regid, buf + 16, 16);
-                have = p12_uuid_nonzero(wa->regid);
+                have = p13_uuid_nonzero(wa->regid);
             } else {
-                atomic_fetch_add(&g_p12_add_flow_err, 1);
+                atomic_fetch_add(&g_p13_add_flow_err, 1);
                 if (fe == ENOENT || fe == EINVAL) usleep(30);
             }
-            atomic_fetch_add(&g_p12_cycles, 1);
+            atomic_fetch_add(&g_p13_cycles, 1);
         }
     } else {
         // scheduler: bogus REMOVE to hit the use_count==3 idle check
-        while (!atomic_load(&g_p12_stop)) {
-            long r = p12_remove_bogus(fd);
+        while (!atomic_load(&g_p13_stop)) {
+            long r = p13_remove_bogus(fd);
             int e = errno;
-            atomic_fetch_add(&g_p12_sched_calls, 1);
-            if (r == 0) atomic_fetch_add(&g_p12_bogus_ok, 1);
-            else if (e != ENOENT) atomic_fetch_add(&g_p12_sched_other, 1);
+            atomic_fetch_add(&g_p13_sched_calls, 1);
+            if (r == 0) atomic_fetch_add(&g_p13_bogus_ok, 1);
+            else if (e != ENOENT) atomic_fetch_add(&g_p13_sched_other, 1);
         }
     }
     return NULL;
 }
 
-static void p12_reset_counters(void) {
-    atomic_store(&g_p12_add_client_ok, 0);
-    atomic_store(&g_p12_add_client_err, 0);
-    atomic_store(&g_p12_add_flow_ok, 0);
-    atomic_store(&g_p12_add_flow_stats, 0);
-    atomic_store(&g_p12_add_flow_err, 0);
-    atomic_store(&g_p12_rm_flow_ok, 0);
-    atomic_store(&g_p12_rm_flow_err, 0);
-    atomic_store(&g_p12_rm_client_ok, 0);
-    atomic_store(&g_p12_rm_client_err, 0);
-    atomic_store(&g_p12_cycles, 0);
-    atomic_store(&g_p12_sched_calls, 0);
-    atomic_store(&g_p12_bogus_ok, 0);
-    atomic_store(&g_p12_sched_other, 0);
+static void p13_reset_counters(void) {
+    atomic_store(&g_p13_add_client_ok, 0);
+    atomic_store(&g_p13_add_client_err, 0);
+    atomic_store(&g_p13_add_flow_ok, 0);
+    atomic_store(&g_p13_add_flow_stats, 0);
+    atomic_store(&g_p13_add_flow_err, 0);
+    atomic_store(&g_p13_rm_flow_ok, 0);
+    atomic_store(&g_p13_rm_flow_err, 0);
+    atomic_store(&g_p13_rm_client_ok, 0);
+    atomic_store(&g_p13_rm_client_err, 0);
+    atomic_store(&g_p13_cycles, 0);
+    atomic_store(&g_p13_sched_calls, 0);
+    atomic_store(&g_p13_bogus_ok, 0);
+    atomic_store(&g_p13_sched_other, 0);
 }
 
 void ProbeVNLinkRace(void) {
-    [[ProbeLog shared] log:@"probe12: start (v12) NECP stats-arena race -> close-path premature free / stale release"];
+    [[ProbeLog shared] log:@"probe13: start (v13) NECP stats-arena race -> close-path premature free / stale release"];
 
     // ================= Phase A: capability =================
     {
         errno = 0;
         long fd = syscall(SYS_NECP_OPEN, 0);
         int e = errno;
-        [[ProbeLog shared] log:@"probe12: A necp_open(0) -> fd=%ld errno=%d", fd, e];
+        [[ProbeLog shared] log:@"probe13: A necp_open(0) -> fd=%ld errno=%d", fd, e];
         if (fd >= 0) {
             uint8_t c1[16], c2[16];
             memset(c1, 0, 16);
             memset(c2, 0, 16);
-            long r1 = p12_add_client((int)fd, c1);
+            long r1 = p13_add_client((int)fd, c1);
             int e1 = errno;
-            long r2 = p12_add_client((int)fd, c2);
+            long r2 = p13_add_client((int)fd, c2);
             int e2 = errno;
-            [[ProbeLog shared] log:@"probe12: A ADD c1 r=%ld e=%d nz=%d ; ADD c2 r=%ld e=%d nz=%d distinct=%d",
-                r1, e1, p12_uuid_nonzero(c1), r2, e2, p12_uuid_nonzero(c2), !p12_uuid_equal(c1, c2)];
+            [[ProbeLog shared] log:@"probe13: A ADD c1 r=%ld e=%d nz=%d ; ADD c2 r=%ld e=%d nz=%d distinct=%d",
+                r1, e1, p13_uuid_nonzero(c1), r2, e2, p13_uuid_nonzero(c2), !p13_uuid_equal(c1, c2)];
             if (r1 == 0 && r2 == 0) {
                 uint8_t b1[60], b2[60];
-                long f1 = p12_add_flow((int)fd, c1, b1);
+                long f1 = p13_add_flow((int)fd, c1, b1);
                 int fe1 = errno;
                 uint64_t su1 = 0;
                 memcpy(&su1, b1 + 52, 8);
-                long f2 = p12_add_flow((int)fd, c2, b2);
+                long f2 = p13_add_flow((int)fd, c2, b2);
                 int fe2 = errno;
                 uint64_t su2 = 0;
                 memcpy(&su2, b2 + 52, 8);
-                [[ProbeLog shared] log:@"probe12: A ADD_FLOW c1 r=%ld e=%d reg=%d stats=%d ; c2 r=%ld e=%d reg=%d stats=%d",
-                    f1, fe1, p12_uuid_nonzero(b1 + 16), su1 != 0,
-                    f2, fe2, p12_uuid_nonzero(b2 + 16), su2 != 0];
-                if (f1 == 0 && p12_uuid_nonzero(b1 + 16)) {
-                    long rr = p12_remove_flow((int)fd, b1 + 16);
+                [[ProbeLog shared] log:@"probe13: A ADD_FLOW c1 r=%ld e=%d reg=%d stats=%d ; c2 r=%ld e=%d reg=%d stats=%d",
+                    f1, fe1, p13_uuid_nonzero(b1 + 16), su1 != 0,
+                    f2, fe2, p13_uuid_nonzero(b2 + 16), su2 != 0];
+                if (f1 == 0 && p13_uuid_nonzero(b1 + 16)) {
+                    long rr = p13_remove_flow((int)fd, b1 + 16);
                     int re = errno;
-                    [[ProbeLog shared] log:@"probe12: A REMOVE_FLOW c1 r=%ld e=%d", rr, re];
+                    [[ProbeLog shared] log:@"probe13: A REMOVE_FLOW c1 r=%ld e=%d", rr, re];
                 }
-                if (f2 == 0 && p12_uuid_nonzero(b2 + 16)) {
-                    long rr = p12_remove_flow((int)fd, b2 + 16);
+                if (f2 == 0 && p13_uuid_nonzero(b2 + 16)) {
+                    long rr = p13_remove_flow((int)fd, b2 + 16);
                     int re = errno;
-                    [[ProbeLog shared] log:@"probe12: A REMOVE_FLOW c2 r=%ld e=%d", rr, re];
+                    [[ProbeLog shared] log:@"probe13: A REMOVE_FLOW c2 r=%ld e=%d", rr, re];
                 }
-                long rc1 = p12_remove_client((int)fd, c1);
+                long rc1 = p13_remove_client((int)fd, c1);
                 int ec1 = errno;
-                long rc2 = p12_remove_client((int)fd, c2);
+                long rc2 = p13_remove_client((int)fd, c2);
                 int ec2 = errno;
-                [[ProbeLog shared] log:@"probe12: A REMOVE c1 r=%ld e=%d ; REMOVE c2 r=%ld e=%d", rc1, ec1, rc2, ec2];
+                [[ProbeLog shared] log:@"probe13: A REMOVE c1 r=%ld e=%d ; REMOVE c2 r=%ld e=%d", rc1, ec1, rc2, ec2];
             }
             close((int)fd);
         }
@@ -467,73 +472,78 @@ void ProbeVNLinkRace(void) {
 
     // ================= Phase B: close-path attempts =================
     {
-        static const double durs[4] = { 1.0, 2.0, 3.5, 5.0 };
+        static const double durs[4] = { 8.0, 12.0, 16.0, 20.0 };
         for (int attempt = 1; attempt <= 4; attempt++) {
             double dur = durs[attempt - 1];
-            atomic_store(&g_p12_stop, 0);
-            p12_reset_counters();
+            atomic_store(&g_p13_stop, 0);
+            p13_reset_counters();
 
             errno = 0;
             int fd = (int)syscall(SYS_NECP_OPEN, 0);
             if (fd < 0) {
-                [[ProbeLog shared] log:@"probe12: B%d necp_open failed errno=%d", attempt, errno];
+                [[ProbeLog shared] log:@"probe13: B%d necp_open failed errno=%d", attempt, errno];
                 usleep(100000);
                 continue;
             }
-            atomic_store(&g_p12_fd, fd);
+            atomic_store(&g_p13_fd, fd);
 
-            // Ballast: persistent single-flow clients never touched during churn
-            int ballast_ok = 0;
-            for (int i = 0; i < P12_BALL; i++) {
+            // Ballast: 8 clients x 4 stats flows = 32 persistent arena refs, never touched during churn
+            int ballast_clients = 0;
+            int ballast_flows = 0;
+            for (int i = 0; i < P13_BALL_CLIENTS; i++) {
                 uint8_t cid[16];
-                uint8_t buf[60];
                 memset(cid, 0, 16);
-                long r = p12_add_client(fd, cid);
-                if (r == 0 && p12_uuid_nonzero(cid)) {
-                    long f = p12_add_flow(fd, cid, buf);
-                    if (f == 0) ballast_ok++;
+                long r = p13_add_client(fd, cid);
+                if (r == 0 && p13_uuid_nonzero(cid)) {
+                    ballast_clients++;
+                    for (int k = 0; k < P13_BALL_FLOWS; k++) {
+                        uint8_t buf[60];
+                        long f = p13_add_flow(fd, cid, buf);
+                        if (f == 0) ballast_flows++;
+                        else break;
+                    }
                 }
             }
 
-            static struct p12_warg wargs[P12_NWORKERS];
+            static struct p13_warg wargs[P13_NWORKERS];
             memset(wargs, 0, sizeof(wargs));
-            for (int i = 0; i < P12_NWORKERS; i++) {
+            for (int i = 0; i < P13_NWORKERS; i++) {
                 wargs[i].idx = i;
-                if (i < P12_NCLIENT_WORKERS) wargs[i].kind = 0;
-                else if (i < P12_OFF_SCHED) wargs[i].kind = 1;
+                if (i < P13_NCLIENT_WORKERS) wargs[i].kind = 0;
+                else if (i < P13_OFF_SCHED) wargs[i].kind = 1;
                 else wargs[i].kind = 2;
             }
 
             int pre_ok = 0;
-            for (int i = 0; i < P12_NFLOW_WORKERS; i++) {
-                struct p12_warg *wa = &wargs[P12_OFF_FLOW + i];
+            for (int i = 0; i < P13_NFLOW_WORKERS; i++) {
+                struct p13_warg *wa = &wargs[P13_OFF_FLOW + i];
                 uint8_t cid[16];
                 uint8_t buf[60];
                 memset(cid, 0, 16);
-                long r = p12_add_client(fd, cid);
+                long r = p13_add_client(fd, cid);
                 int e = errno;
-                if (r == 0 && p12_uuid_nonzero(cid)) {
+                if (r == 0 && p13_uuid_nonzero(cid)) {
                     memcpy(wa->cid, cid, 16);
-                    long f = p12_add_flow(fd, wa->cid, buf);
+                    long f = p13_add_flow(fd, wa->cid, buf);
                     int fe = errno;
                     if (f == 0) {
                         memcpy(wa->regid, buf + 16, 16);
                         pre_ok++;
                     } else {
-                        [[ProbeLog shared] log:@"probe12: B%d pre ADD_FLOW flow-worker %d r=%ld e=%d", attempt, i, f, fe];
+                        [[ProbeLog shared] log:@"probe13: B%d pre ADD_FLOW flow-worker %d r=%ld e=%d", attempt, i, f, fe];
                     }
                 } else {
-                    [[ProbeLog shared] log:@"probe12: B%d pre ADD client flow-worker %d r=%ld e=%d", attempt, i, r, e];
+                    [[ProbeLog shared] log:@"probe13: B%d pre ADD client flow-worker %d r=%ld e=%d", attempt, i, r, e];
                 }
             }
 
-            [[ProbeLog shared] log:@"probe12: B%d fd=%d dur=%.1fs ballast=%d pre_flow=%d workers=%d (c=%d f=%d s=%d)",
-                attempt, fd, dur, ballast_ok, pre_ok, P12_NWORKERS, P12_NCLIENT_WORKERS, P12_NFLOW_WORKERS, P12_NSCHED];
+            [[ProbeLog shared] log:@"probe13: B%d fd=%d dur=%.1fs ballast=%dcl/%dfl pre_flow=%d workers=%d (c=%d f=%d s=%d)",
+                attempt, fd, dur, ballast_clients, ballast_flows, pre_ok, P13_NWORKERS, P13_NCLIENT_WORKERS, P13_NFLOW_WORKERS, P13_NSCHED];
 
-            pthread_t th[P12_NWORKERS];
+            pthread_t th[P13_NWORKERS];
             int started = 0;
-            for (int i = 0; i < P12_NWORKERS; i++) {
-                if (pthread_create(&th[i], NULL, p12_worker, &wargs[i]) == 0) started++;
+            for (int i = 0; i < P13_NWORKERS; i++) {
+                if (pthread_create(&th[i], NULL, p13_worker, &wargs[i]) == 0) started++;
             }
 
             double t0 = vnl_now();
@@ -541,38 +551,38 @@ void ProbeVNLinkRace(void) {
             while (started > 0 && (vnl_now() - t0) < dur) {
                 usleep(200000);
                 double tl = vnl_now();
-                if (tl - tlast >= 1.5 && (vnl_now() - t0) < (dur - 0.15)) {
+                if (tl - tlast >= 2.0 && (vnl_now() - t0) < (dur - 0.25)) {
                     tlast = tl;
-                    [[ProbeLog shared] log:@"probe12: B%d t=%.1f/%.1fs cyc=%ld ac{%ld/%ld} af{%ld/%ld/%ld} rf{%ld/%ld} rc{%ld/%ld} sched=%ld oth=%ld",
+                    [[ProbeLog shared] log:@"probe13: B%d t=%.1f/%.1fs cyc=%ld ac{%ld/%ld} af{%ld/%ld/%ld} rf{%ld/%ld} rc{%ld/%ld} sched=%ld oth=%ld",
                         attempt, tl - t0, dur,
-                        (long)atomic_load(&g_p12_cycles),
-                        (long)atomic_load(&g_p12_add_client_ok), (long)atomic_load(&g_p12_add_client_err),
-                        (long)atomic_load(&g_p12_add_flow_ok), (long)atomic_load(&g_p12_add_flow_stats), (long)atomic_load(&g_p12_add_flow_err),
-                        (long)atomic_load(&g_p12_rm_flow_ok), (long)atomic_load(&g_p12_rm_flow_err),
-                        (long)atomic_load(&g_p12_rm_client_ok), (long)atomic_load(&g_p12_rm_client_err),
-                        (long)atomic_load(&g_p12_sched_calls), (long)atomic_load(&g_p12_sched_other)];
+                        (long)atomic_load(&g_p13_cycles),
+                        (long)atomic_load(&g_p13_add_client_ok), (long)atomic_load(&g_p13_add_client_err),
+                        (long)atomic_load(&g_p13_add_flow_ok), (long)atomic_load(&g_p13_add_flow_stats), (long)atomic_load(&g_p13_add_flow_err),
+                        (long)atomic_load(&g_p13_rm_flow_ok), (long)atomic_load(&g_p13_rm_flow_err),
+                        (long)atomic_load(&g_p13_rm_client_ok), (long)atomic_load(&g_p13_rm_client_err),
+                        (long)atomic_load(&g_p13_sched_calls), (long)atomic_load(&g_p13_sched_other)];
                 }
             }
 
-            atomic_store(&g_p12_stop, 241);
+            atomic_store(&g_p13_stop, 241);
             for (int i = 0; i < started; i++) pthread_join(th[i], NULL);
 
-            [[ProbeLog shared] log:@"probe12: B%d churn done cyc=%ld ac{%ld/%ld} af{%ld/%ld/%ld} rf{%ld/%ld} rc{%ld/%ld} sched=%ld bogus_ok=%ld oth=%ld",
+            [[ProbeLog shared] log:@"probe13: B%d churn done cyc=%ld ac{%ld/%ld} af{%ld/%ld/%ld} rf{%ld/%ld} rc{%ld/%ld} sched=%ld bogus_ok=%ld oth=%ld",
                 attempt,
-                (long)atomic_load(&g_p12_cycles),
-                (long)atomic_load(&g_p12_add_client_ok), (long)atomic_load(&g_p12_add_client_err),
-                (long)atomic_load(&g_p12_add_flow_ok), (long)atomic_load(&g_p12_add_flow_stats), (long)atomic_load(&g_p12_add_flow_err),
-                (long)atomic_load(&g_p12_rm_flow_ok), (long)atomic_load(&g_p12_rm_flow_err),
-                (long)atomic_load(&g_p12_rm_client_ok), (long)atomic_load(&g_p12_rm_client_err),
-                (long)atomic_load(&g_p12_sched_calls), (long)atomic_load(&g_p12_bogus_ok), (long)atomic_load(&g_p12_sched_other)];
+                (long)atomic_load(&g_p13_cycles),
+                (long)atomic_load(&g_p13_add_client_ok), (long)atomic_load(&g_p13_add_client_err),
+                (long)atomic_load(&g_p13_add_flow_ok), (long)atomic_load(&g_p13_add_flow_stats), (long)atomic_load(&g_p13_add_flow_err),
+                (long)atomic_load(&g_p13_rm_flow_ok), (long)atomic_load(&g_p13_rm_flow_err),
+                (long)atomic_load(&g_p13_rm_client_ok), (long)atomic_load(&g_p13_rm_client_err),
+                (long)atomic_load(&g_p13_sched_calls), (long)atomic_load(&g_p13_bogus_ok), (long)atomic_load(&g_p13_sched_other)];
 
-            [[ProbeLog shared] log:@"probe12: B%d closing fd now: ballast=%d pre_flow=%d live=%d (D>=1 => chain-cleared free then stale-release VERIFY)",
-                attempt, ballast_ok, pre_ok, ballast_ok + pre_ok];
+            [[ProbeLog shared] log:@"probe13: B%d closing fd now: ballast=%dcl/%dfl pre_flow=%d live=%d (net undercount D>=1 => close-path free then stale-release VERIFY)",
+                attempt, ballast_clients, ballast_flows, pre_ok, ballast_flows + pre_ok];
             close(fd);
-            [[ProbeLog shared] log:@"probe12: B%d close(fd=%d) returned cleanly (D=0 or overcount)", attempt, fd];
+            [[ProbeLog shared] log:@"probe13: B%d close(fd=%d) returned cleanly (D<=0 or no lost updates)", attempt, fd];
             usleep(300000);
         }
     }
 
-    [[ProbeLog shared] log:@"probe12: all attempts completed without panic"];
+    [[ProbeLog shared] log:@"probe13: all attempts completed without panic"];
 }
