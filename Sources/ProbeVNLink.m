@@ -199,8 +199,8 @@ void ProbeVNLink(void) {
 //
 // probe18 keeps the exact probe17 Phase A + Phase B churn, and makes the
 // end-of-run observation safe + diagnostic:
-//   - mach_vm_read_overwrite(uaddr) returns KERN_INVALID_ADDRESS for an
-//     unmapped page instead of delivering SIGSEGV; mach_vm_region gives the
+//   - vm_read_overwrite(uaddr) returns KERN_INVALID_ADDRESS for an
+//     unmapped page instead of delivering SIGSEGV; vm_region_64 gives the
 //     containing VM region (base/size); mincore vec still gives residency.
 //   - A 50ms monitor thread samples probe_uaddr during the whole churn and logs
 //     every mapped/unmapped transition with elapsed ms and burst/add counters,
@@ -219,7 +219,7 @@ void ProbeVNLink(void) {
 #include <sys/mman.h>
 #include <sched.h>
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
+#include <mach/vm_map.h>
 #include <mach/vm_region.h>
 
 #define SYS_NECP_OPEN 501
@@ -438,10 +438,10 @@ static int p18_mapping_present(uint64_t uaddr) {
 static int p18_safe_read1(uint64_t uaddr) {
     if (uaddr == 0) return -999;
     uint8_t b = 0;
-    mach_vm_size_t out = 0;
-    kern_return_t kr = mach_vm_read_overwrite(mach_task_self(),
-        (mach_vm_address_t)uaddr, (mach_vm_size_t)1,
-        (mach_vm_address_t)(uintptr_t)&b, &out);
+    vm_size_t out = 0;
+    kern_return_t kr = vm_read_overwrite(mach_task_self(),
+        (vm_address_t)uaddr, (vm_size_t)1,
+        (vm_address_t)(uintptr_t)&b, &out);
     if (kr == KERN_SUCCESS) return (out == 1) ? 1 : 2;
     return -(int)kr;
 }
@@ -450,12 +450,12 @@ static int p18_safe_read1(uint64_t uaddr) {
 // base/size compare identifies whether two uaddrs live in the same mmap region.
 static int p18_region_probe(uint64_t uaddr, uint64_t *base, uint64_t *size) {
     if (uaddr == 0) return -999;
-    mach_vm_address_t a = (mach_vm_address_t)uaddr;
-    mach_vm_size_t s = 0;
+    vm_address_t a = (vm_address_t)uaddr;
+    vm_size_t s = 0;
     vm_region_basic_info_data_64_t info;
     mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
     mach_port_t obj = MACH_PORT_NULL;
-    kern_return_t kr = mach_vm_region(mach_task_self(), &a, &s, VM_REGION_BASIC_INFO_64,
+    kern_return_t kr = vm_region_64(mach_task_self(), &a, &s, VM_REGION_BASIC_INFO_64,
         (vm_region_info_t)&info, &cnt, &obj);
     if (obj != MACH_PORT_NULL) {
         mach_port_deallocate(mach_task_self(), obj);
