@@ -185,52 +185,64 @@ void ProbeVNLink(void) {
     [[ProbeLog shared] log:@"vnlink: capability done"];
 }
 
-// ---- risky v18 probe: NECP stats-arena race - safe post-join probes + mapping monitor ----
+// ---- risky v19 probe: NECP stats-arena race - ballast-protected burst REMOVE -> close-path premature free/stale release ----
 //
-// probe17 (KRWProbe commit 5c68e5a, run 49580112837) ran 20s of the 384-flow
-// burst cycle vs 6 flow-cycle adders cleanly (burst cyc=878 add=337470 rm=878
-// all 0 err; adders cyc=1053856 af=rf=1053857 all 0 err) and logged through
-// "B burst worker joined" at 23:48:20, then produced NO further log line
-// ("closing fd now" missing).  The next statement in probe17 was the direct
-// volatile read of probe_uaddr, so the most likely failure is SIGSEGV because
-// the stats-arena mapping at probe_uaddr had already been unmapped during the
-// churn (arena reaped/rotated or freed early).  A ProbeLog line is fsync'd
-// synchronously, so any missing line marks the exact faulting call.
+// probe18 (run at 2026-12-16 12:58) hit the undercount bug in ~7.7s:
+// panic chain VERIFY at necp_arena_info_free (necp_client.c:11764) with stack
+//   necp_arena_info_free <- necp_destroy_client_flow_registration
+//   <- necp_destroy_client <- necp_client_remove (action 2, burst worker)
+//   <- necp_client_action
+// i.e. a burst REMOVE client's outside-fd-lock flow release reached
+// use_count 0 while the arena was still attached (D >= 2 + live flows).
+// probe18's 50ms monitor also showed probe_uaddr toggling mapped/unmapped
+// every ~50ms: that is the IOSK region per-segment mapping (stat segment
+// buffers are mapped/unmapped as skmem cache segments come and go), NOT
+// arena destruction; it explains why probe17's direct volatile read of
+// probe_uaddr died with no further log line (SIGSEGV on a PROT_NONE segment)
+// and why mincore(vec) on a single stats uaddr is not a reliable leak oracle.
 //
-// probe18 keeps the exact probe17 Phase A + Phase B churn, and makes the
-// end-of-run observation safe + diagnostic:
-//   - vm_read_overwrite(uaddr) returns KERN_INVALID_ADDRESS for an
-//     unmapped page instead of delivering SIGSEGV; vm_region_64 gives the
-//     containing VM region (base/size); mincore vec still gives residency.
-//   - A 50ms monitor thread samples probe_uaddr during the whole churn and logs
-//     every mapped/unmapped transition with elapsed ms and burst/add counters,
-//     so a mid-run unmap (rotation via delayed necp_close_empty_arenas_tcall or
-//     premature necp_arena_info_free) is timestamped.
-//   - After joining the churn workers, and before close, a fresh client+stats
-//     flow is added to reveal the *current* active arena ("late_uaddr"):
-//     same VM region as probe_uaddr => same arena; different/unmapped old =>
-//     old arena was destroyed mid-run and late_uaddr is the right close oracle.
-//   - close(fd) then: if net undercount D>=1 exists -> close-path free/stale
-//     release panic (nai_use_count>0) or active VERIFY(>=2); clean close with
-//     late_vec bit0=1 => overcount leak D<0; bit0=0 => final D=0.
-// Phase A validates the safe helpers before/after close (mapped vec=135,
-// safe=1, region_rc=0 vs unmapped vec=128, safe=-1, region_rc=-1).
+// probe19 converts the mid-churn undercount panic into the close-path
+// premature-free / stale-release primitive and protects mid-churn with ballast:
+//   - 8 ballast clients x 6 persistent stats flows = 48 live arena refs.
+//     During a burst client's 384-flow REMOVE, stored use_count bottoms at
+//     2 + B + A - D (B=48 ballast, A=adder live refs), so the mid-churn
+//     chain VERIFY needs D >= ~50 and is avoided for moderate undercount.
+//   - 6 flow-cycle adders (REMOVE_FLOW -> ADD_FLOW(stats=168)) keep doing
+//     fd-lock retains; 1 burst worker keeps doing ADD client + 384x ADD_FLOW
+//     + REMOVE client cycles (384 outside-lock releases per cycle).
+//   - Attempts with increasing churn durations (0.5 / 1.0 / 2.0 / 4.0 / 8.0s),
+//     each on a fresh necp fd.  After stop+join, L = 48 ballast + 6 adder
+//     survivor flows remain; close(fd) runs necpop_close:
+//     necp_stats_arenas_destroy(TRUE) clears nai_chain and releases fd+list
+//     refs, then necp_destroy_client releases the L flow refs.
+//       D=0    -> clean close, last release frees arena with chain cleared.
+//       D>=1   -> count hits 0 after L-D releases (chain cleared), so
+//                 necp_arena_info_free runs (unmaps skmem arena + zfree nai)
+//                 while D flow_registrations still point to it; the next
+//                 release reads freed nai+0x60 (0) -> VERIFY(nai_use_count>0)
+//                 panic inside destroy_client_flow_registration during close
+//                 (or stale-release/D active VERIFY if D > L-1).
+//       D<0    -> clean close, arena leaked (no panic).
+//   - No volatile dereference of probe_uaddr; vm_read_overwrite gives safe
+//     mapped/unmapped state (negative = KERN_* code) and mincore gives vec.
+//   - If an attempt closes cleanly (D<=0), the next longer attempt runs.
 
 #include <sys/mman.h>
 #include <sched.h>
 #include <mach/mach.h>
 #include <mach/vm_map.h>
-#include <mach/vm_region.h>
 
 #define SYS_NECP_OPEN 501
 #define SYS_NECP_CLIENT_ACTION 502
 
-#define P18_STATS_SIZE 168u
-#define P18_CCLIENT_FLOWS 4
-#define P18_BURST_FLOWS 384
-#define P18_ADDER_WORKERS 6
+#define P19_STATS_SIZE 168u
+#define P19_CCLIENT_FLOWS 4
+#define P19_BURST_FLOWS 384
+#define P19_ADDER_WORKERS 6
+#define P19_BALL_CLIENTS 8
+#define P19_BALL_FLOWS 6
 
-struct p18_warg {
+struct p19_warg {
     int kind;
     int idx;
     int fd;
@@ -238,31 +250,27 @@ struct p18_warg {
     uint8_t regid[16];
 };
 
-static atomic_int g_p18_stop;
-static atomic_long g_p18_add_client_ok, g_p18_add_client_err;
-static atomic_long g_p18_add_flow_ok, g_p18_add_flow_stats, g_p18_add_flow_err;
-static atomic_long g_p18_rm_flow_ok, g_p18_rm_flow_err;
-static atomic_long g_p18_rm_client_ok, g_p18_rm_client_err;
-static atomic_long g_p18_cycles, g_p18_sched_calls, g_p18_bogus_ok, g_p18_sched_other;
-static atomic_long g_p18_burst_cycles, g_p18_burst_add_ok, g_p18_burst_add_stats, g_p18_burst_add_err, g_p18_burst_rm_ok, g_p18_burst_rm_err;
+static atomic_int g_p19_stop;
+static atomic_long g_p19_add_client_ok, g_p19_add_client_err;
+static atomic_long g_p19_add_flow_ok, g_p19_add_flow_stats, g_p19_add_flow_err;
+static atomic_long g_p19_rm_flow_ok, g_p19_rm_flow_err;
+static atomic_long g_p19_rm_client_ok, g_p19_rm_client_err;
+static atomic_long g_p19_cycles, g_p19_sched_calls, g_p19_bogus_ok, g_p19_sched_other;
+static atomic_long g_p19_burst_cycles, g_p19_burst_add_ok, g_p19_burst_add_stats, g_p19_burst_add_err, g_p19_burst_rm_ok, g_p19_burst_rm_err;
+static atomic_long g_p19_ball_client_ok, g_p19_ball_client_err, g_p19_ball_flow_ok, g_p19_ball_flow_err;
 
-static atomic_int g_p18_mon_stop;
-static atomic_long g_p18_mon_checks, g_p18_mon_mapped, g_p18_mon_unmapped, g_p18_mon_first_unmapped_ms;
-static double g_p18_t0;
-
-
-static int p18_uuid_nonzero(const uint8_t *p) {
+static int p19_uuid_nonzero(const uint8_t *p) {
     for (int i = 0; i < 16; i++) {
         if (p[i]) return 1;
     }
     return 0;
 }
 
-static int p18_uuid_equal(const uint8_t *a, const uint8_t *b) {
+static int p19_uuid_equal(const uint8_t *a, const uint8_t *b) {
     return memcmp(a, b, 16) == 0;
 }
 
-static long p18_add_client(int fd, uint8_t *cid) {
+static long p19_add_client(int fd, uint8_t *cid) {
     memset(cid, 0, 16);
     uint8_t params[9];
     params[0] = 250;                 // NECP_CLIENT_PARAMETER_FLAGS
@@ -274,13 +282,13 @@ static long p18_add_client(int fd, uint8_t *cid) {
     return syscall(SYS_NECP_CLIENT_ACTION, fd, 1, cid, (size_t)16, params, (size_t)9);
 }
 
-static long p18_add_flow(int fd, const uint8_t *cid, uint8_t *buf) {
+static long p19_add_flow(int fd, const uint8_t *cid, uint8_t *buf) {
     memset(buf, 0, 60);
     uint16_t flags = 0;
     uint16_t sc = 1;
     memcpy(buf + 32, &flags, 2);
     memcpy(buf + 34, &sc, 2);
-    uint32_t st = 1, sv = 1, ss = P18_STATS_SIZE;   // TCP, ver 1, size 168
+    uint32_t st = 1, sv = 1, ss = P19_STATS_SIZE;   // TCP, ver 1, size 168
     memcpy(buf + 36, &st, 4);
     memcpy(buf + 40, &sv, 4);
     memcpy(buf + 44, &ss, 4);
@@ -288,17 +296,17 @@ static long p18_add_flow(int fd, const uint8_t *cid, uint8_t *buf) {
     return syscall(SYS_NECP_CLIENT_ACTION, fd, 17, cid, (size_t)16, buf, (size_t)60);
 }
 
-static long p18_remove_flow(int fd, const uint8_t *regid) {
+static long p19_remove_flow(int fd, const uint8_t *regid) {
     errno = 0;
     return syscall(SYS_NECP_CLIENT_ACTION, fd, 18, regid, (size_t)16, NULL, (size_t)0);
 }
 
-static long p18_remove_client(int fd, const uint8_t *cid) {
+static long p19_remove_client(int fd, const uint8_t *cid) {
     errno = 0;
     return syscall(SYS_NECP_CLIENT_ACTION, fd, 2, cid, (size_t)16, NULL, (size_t)0);
 }
 
-static long p18_remove_bogus(int fd) {
+static long p19_remove_bogus(int fd) {
     static const uint8_t bogus[16] = {
         0xde, 0xad, 0xbe, 0xef, 0x11, 0x22, 0x33, 0x44,
         0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc
@@ -307,118 +315,118 @@ static long p18_remove_bogus(int fd) {
     return syscall(SYS_NECP_CLIENT_ACTION, fd, 2, bogus, (size_t)16, NULL, (size_t)0);
 }
 
-static void *p18_worker(void *arg) {
-    struct p18_warg *wa = (struct p18_warg *)arg;
+static void *p19_worker(void *arg) {
+    struct p19_warg *wa = (struct p19_warg *)arg;
     int fd = wa->fd;
 
     if (wa->kind == 0) {
         // client-cycle: ADD client, 4 stats flows, REMOVE client
-        while (!atomic_load(&g_p18_stop)) {
+        while (!atomic_load(&g_p19_stop)) {
             uint8_t cid[16];
-            long r = p18_add_client(fd, cid);
+            long r = p19_add_client(fd, cid);
             int e = errno;
             if (r != 0) {
-                atomic_fetch_add(&g_p18_add_client_err, 1);
+                atomic_fetch_add(&g_p19_add_client_err, 1);
                 if (e == ENOENT || e == EINVAL || e == EBADF) usleep(20);
                 continue;
             }
-            atomic_fetch_add(&g_p18_add_client_ok, 1);
-            for (int k = 0; k < P18_CCLIENT_FLOWS; k++) {
+            atomic_fetch_add(&g_p19_add_client_ok, 1);
+            for (int k = 0; k < P19_CCLIENT_FLOWS; k++) {
                 uint8_t buf[60];
-                long fr = p18_add_flow(fd, cid, buf);
+                long fr = p19_add_flow(fd, cid, buf);
                 if (fr == 0) {
-                    atomic_fetch_add(&g_p18_add_flow_ok, 1);
+                    atomic_fetch_add(&g_p19_add_flow_ok, 1);
                     uint64_t su = 0;
                     memcpy(&su, buf + 52, 8);
-                    if (su) atomic_fetch_add(&g_p18_add_flow_stats, 1);
+                    if (su) atomic_fetch_add(&g_p19_add_flow_stats, 1);
                 } else {
-                    atomic_fetch_add(&g_p18_add_flow_err, 1);
+                    atomic_fetch_add(&g_p19_add_flow_err, 1);
                     break;
                 }
             }
-            long rr = p18_remove_client(fd, cid);
-            if (rr == 0) atomic_fetch_add(&g_p18_rm_client_ok, 1);
-            else atomic_fetch_add(&g_p18_rm_client_err, 1);
-            atomic_fetch_add(&g_p18_cycles, 1);
+            long rr = p19_remove_client(fd, cid);
+            if (rr == 0) atomic_fetch_add(&g_p19_rm_client_ok, 1);
+            else atomic_fetch_add(&g_p19_rm_client_err, 1);
+            atomic_fetch_add(&g_p19_cycles, 1);
         }
     } else if (wa->kind == 1) {
         // flow-cycle on persistent client: REMOVE_FLOW, ADD_FLOW(+stats)
-        int have = p18_uuid_nonzero(wa->regid);
-        while (!atomic_load(&g_p18_stop)) {
+        int have = p19_uuid_nonzero(wa->regid);
+        while (!atomic_load(&g_p19_stop)) {
             if (have) {
-                long rr = p18_remove_flow(fd, wa->regid);
+                long rr = p19_remove_flow(fd, wa->regid);
                 int re = errno;
                 if (rr == 0) {
-                    atomic_fetch_add(&g_p18_rm_flow_ok, 1);
+                    atomic_fetch_add(&g_p19_rm_flow_ok, 1);
                     have = 0;
                 } else {
-                    atomic_fetch_add(&g_p18_rm_flow_err, 1);
+                    atomic_fetch_add(&g_p19_rm_flow_err, 1);
                     if (re == ENOENT) have = 0;
                     else { usleep(20); continue; }
                 }
             }
             uint8_t buf[60];
-            long fr = p18_add_flow(fd, wa->cid, buf);
+            long fr = p19_add_flow(fd, wa->cid, buf);
             int fe = errno;
             if (fr == 0) {
-                atomic_fetch_add(&g_p18_add_flow_ok, 1);
+                atomic_fetch_add(&g_p19_add_flow_ok, 1);
                 uint64_t su = 0;
                 memcpy(&su, buf + 52, 8);
-                if (su) atomic_fetch_add(&g_p18_add_flow_stats, 1);
+                if (su) atomic_fetch_add(&g_p19_add_flow_stats, 1);
                 memcpy(wa->regid, buf + 16, 16);
-                have = p18_uuid_nonzero(wa->regid);
+                have = p19_uuid_nonzero(wa->regid);
             } else {
-                atomic_fetch_add(&g_p18_add_flow_err, 1);
+                atomic_fetch_add(&g_p19_add_flow_err, 1);
                 if (fe == ENOENT || fe == EINVAL) usleep(30);
             }
-            atomic_fetch_add(&g_p18_cycles, 1);
+            atomic_fetch_add(&g_p19_cycles, 1);
         }
     } else {
         // scheduler: bogus REMOVE to hit the use_count==3 idle check
-        while (!atomic_load(&g_p18_stop)) {
-            long r = p18_remove_bogus(fd);
+        while (!atomic_load(&g_p19_stop)) {
+            long r = p19_remove_bogus(fd);
             int e = errno;
-            atomic_fetch_add(&g_p18_sched_calls, 1);
-            if (r == 0) atomic_fetch_add(&g_p18_bogus_ok, 1);
-            else if (e != ENOENT) atomic_fetch_add(&g_p18_sched_other, 1);
+            atomic_fetch_add(&g_p19_sched_calls, 1);
+            if (r == 0) atomic_fetch_add(&g_p19_bogus_ok, 1);
+            else if (e != ENOENT) atomic_fetch_add(&g_p19_sched_other, 1);
         }
     }
     return NULL;
 }
 
-static void *p18_burst_worker(void *arg) {
+static void *p19_burst_worker(void *arg) {
     int fd = (int)(intptr_t)arg;
-    while (!atomic_load(&g_p18_stop)) {
+    while (!atomic_load(&g_p19_stop)) {
         uint8_t cid[16];
         memset(cid, 0, 16);
-        long r = p18_add_client(fd, cid);
-        if (r != 0 || !p18_uuid_nonzero(cid)) {
-            atomic_fetch_add(&g_p18_burst_add_err, 1);
+        long r = p19_add_client(fd, cid);
+        if (r != 0 || !p19_uuid_nonzero(cid)) {
+            atomic_fetch_add(&g_p19_burst_add_err, 1);
             usleep(20);
             continue;
         }
-        for (int k = 0; k < P18_BURST_FLOWS; k++) {
+        for (int k = 0; k < P19_BURST_FLOWS; k++) {
             uint8_t buf[60];
-            long fr = p18_add_flow(fd, cid, buf);
+            long fr = p19_add_flow(fd, cid, buf);
             if (fr == 0) {
-                atomic_fetch_add(&g_p18_burst_add_ok, 1);
+                atomic_fetch_add(&g_p19_burst_add_ok, 1);
                 uint64_t su = 0;
                 memcpy(&su, buf + 52, 8);
-                if (su) atomic_fetch_add(&g_p18_burst_add_stats, 1);
+                if (su) atomic_fetch_add(&g_p19_burst_add_stats, 1);
             } else {
-                atomic_fetch_add(&g_p18_burst_add_err, 1);
+                atomic_fetch_add(&g_p19_burst_add_err, 1);
                 break;
             }
         }
-        long rr = p18_remove_client(fd, cid);
-        if (rr == 0) atomic_fetch_add(&g_p18_burst_rm_ok, 1);
-        else atomic_fetch_add(&g_p18_burst_rm_err, 1);
-        atomic_fetch_add(&g_p18_burst_cycles, 1);
+        long rr = p19_remove_client(fd, cid);
+        if (rr == 0) atomic_fetch_add(&g_p19_burst_rm_ok, 1);
+        else atomic_fetch_add(&g_p19_burst_rm_err, 1);
+        atomic_fetch_add(&g_p19_burst_cycles, 1);
     }
     return NULL;
 }
 
-static int p18_mapping_vec(uint64_t uaddr) {
+static int p19_mapping_vec(uint64_t uaddr) {
     if (uaddr == 0) return -2;
     unsigned char vec[1] = { 0xFF };
     errno = 0;
@@ -427,15 +435,12 @@ static int p18_mapping_vec(uint64_t uaddr) {
     return (int)vec[0];   // bit0 = MINCORE_INCORE (page resident)
 }
 
-static int p18_mapping_present(uint64_t uaddr) {
-    int v = p18_mapping_vec(uaddr);
+static int p19_mapping_present(uint64_t uaddr) {
+    int v = p19_mapping_vec(uaddr);
     return (v >= 0 && (v & 1)) ? 1 : 0;
 }
 
-// Safe liveness/read probe: >0 means the page is mapped+readable (success),
-// -k means kernel returned KERN_* code k (e.g. -1 = KERN_INVALID_ADDRESS),
-// -999 means uaddr == 0.  Never faults user space.
-static int p18_safe_read1(uint64_t uaddr) {
+static int p19_safe_read(uint64_t uaddr) {
     if (uaddr == 0) return -999;
     uint8_t b = 0;
     vm_size_t out = 0;
@@ -446,115 +451,64 @@ static int p18_safe_read1(uint64_t uaddr) {
     return -(int)kr;
 }
 
-// VM region containing uaddr: 0 on success (base/size filled), -k on failure.
-// base/size compare identifies whether two uaddrs live in the same mmap region.
-static int p18_region_probe(uint64_t uaddr, uint64_t *base, uint64_t *size) {
-    if (uaddr == 0) return -999;
-    vm_address_t a = (vm_address_t)uaddr;
-    vm_size_t s = 0;
-    vm_region_basic_info_data_64_t info;
-    mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
-    mach_port_t obj = MACH_PORT_NULL;
-    kern_return_t kr = vm_region_64(mach_task_self(), &a, &s, VM_REGION_BASIC_INFO_64,
-        (vm_region_info_t)&info, &cnt, &obj);
-    if (obj != MACH_PORT_NULL) {
-        mach_port_deallocate(mach_task_self(), obj);
-    }
-    if (kr != KERN_SUCCESS) return -(int)kr;
-    if (base) *base = (uint64_t)a;
-    if (size) *size = (uint64_t)s;
-    return 0;
-}
-
-static void *p18_monitor_thread(void *arg) {
-    uint64_t ua = (uint64_t)(uintptr_t)arg;
-    int last = -1;
-    while (!atomic_load(&g_p18_mon_stop)) {
-        int r = p18_safe_read1(ua);
-        int v = p18_mapping_vec(ua);
-        int mapped = (r > 0 || (v & 1)) ? 1 : 0;
-        atomic_fetch_add(&g_p18_mon_checks, 1);
-        if (mapped) atomic_fetch_add(&g_p18_mon_mapped, 1);
-        else atomic_fetch_add(&g_p18_mon_unmapped, 1);
-        if (mapped != last) {
-            long ms = 0;
-            if (g_p18_t0 > 0) {
-                ms = (long)((vnl_now() - g_p18_t0) * 1000.0);
-            }
-            if (mapped == 0 && last == 1) {
-                atomic_store(&g_p18_mon_first_unmapped_ms, ms);
-            }
-            [[ProbeLog shared] log:@"probe18: M state mapped=%d safe=%d vec=%d t=%ldms add{cyc=%ld,af=%ld} burst{cyc=%ld,add=%ld,rm=%ld}",
-                mapped, r, v, ms,
-                (long)atomic_load(&g_p18_cycles), (long)atomic_load(&g_p18_add_flow_ok),
-                (long)atomic_load(&g_p18_burst_cycles), (long)atomic_load(&g_p18_burst_add_ok),
-                (long)atomic_load(&g_p18_burst_rm_ok)];
-            last = mapped;
-        }
-        usleep(50000);
-    }
-    return NULL;
-}
-
-static void p18_reset_counters(void) {
-    atomic_store(&g_p18_add_client_ok, 0);
-    atomic_store(&g_p18_add_client_err, 0);
-    atomic_store(&g_p18_add_flow_ok, 0);
-    atomic_store(&g_p18_add_flow_stats, 0);
-    atomic_store(&g_p18_add_flow_err, 0);
-    atomic_store(&g_p18_rm_flow_ok, 0);
-    atomic_store(&g_p18_rm_flow_err, 0);
-    atomic_store(&g_p18_rm_client_ok, 0);
-    atomic_store(&g_p18_rm_client_err, 0);
-    atomic_store(&g_p18_cycles, 0);
-    atomic_store(&g_p18_sched_calls, 0);
-    atomic_store(&g_p18_bogus_ok, 0);
-    atomic_store(&g_p18_sched_other, 0);
-    atomic_store(&g_p18_burst_cycles, 0);
-    atomic_store(&g_p18_burst_add_ok, 0);
-    atomic_store(&g_p18_burst_add_stats, 0);
-    atomic_store(&g_p18_burst_add_err, 0);
-    atomic_store(&g_p18_burst_rm_ok, 0);
-    atomic_store(&g_p18_burst_rm_err, 0);
-    atomic_store(&g_p18_mon_stop, 1);
-    atomic_store(&g_p18_mon_checks, 0);
-    atomic_store(&g_p18_mon_mapped, 0);
-    atomic_store(&g_p18_mon_unmapped, 0);
-    atomic_store(&g_p18_mon_first_unmapped_ms, -1);
+static void p19_reset_counters(void) {
+    atomic_store(&g_p19_add_client_ok, 0);
+    atomic_store(&g_p19_add_client_err, 0);
+    atomic_store(&g_p19_add_flow_ok, 0);
+    atomic_store(&g_p19_add_flow_stats, 0);
+    atomic_store(&g_p19_add_flow_err, 0);
+    atomic_store(&g_p19_rm_flow_ok, 0);
+    atomic_store(&g_p19_rm_flow_err, 0);
+    atomic_store(&g_p19_rm_client_ok, 0);
+    atomic_store(&g_p19_rm_client_err, 0);
+    atomic_store(&g_p19_cycles, 0);
+    atomic_store(&g_p19_sched_calls, 0);
+    atomic_store(&g_p19_bogus_ok, 0);
+    atomic_store(&g_p19_sched_other, 0);
+    atomic_store(&g_p19_burst_cycles, 0);
+    atomic_store(&g_p19_burst_add_ok, 0);
+    atomic_store(&g_p19_burst_add_stats, 0);
+    atomic_store(&g_p19_burst_add_err, 0);
+    atomic_store(&g_p19_burst_rm_ok, 0);
+    atomic_store(&g_p19_burst_rm_err, 0);
+    atomic_store(&g_p19_ball_client_ok, 0);
+    atomic_store(&g_p19_ball_client_err, 0);
+    atomic_store(&g_p19_ball_flow_ok, 0);
+    atomic_store(&g_p19_ball_flow_err, 0);
 }
 
 void ProbeVNLinkRace(void) {
-    [[ProbeLog shared] log:@"probe18: start (v18) NECP stats-arena race: safe probes + mapping monitor + late-flow arena identity"];
+    [[ProbeLog shared] log:@"probe19: start (v19) NECP stats-arena race: ballast(48)+6 adders+384-flow burst, close-path stale release"];
 
     // ================= Phase A: capability + mincore vec oracle baseline =================
     {
         errno = 0;
         long fd = syscall(SYS_NECP_OPEN, 0);
         int e = errno;
-        [[ProbeLog shared] log:@"probe18: A necp_open(0) -> fd=%ld errno=%d", fd, e];
+        [[ProbeLog shared] log:@"probe19: A necp_open(0) -> fd=%ld errno=%d", fd, e];
         if (fd >= 0) {
             uint8_t c1[16], c2[16];
             uint64_t su1 = 0;
             memset(c1, 0, 16);
             memset(c2, 0, 16);
-            long r1 = p18_add_client((int)fd, c1);
+            long r1 = p19_add_client((int)fd, c1);
             int e1 = errno;
-            long r2 = p18_add_client((int)fd, c2);
+            long r2 = p19_add_client((int)fd, c2);
             int e2 = errno;
-            [[ProbeLog shared] log:@"probe18: A ADD c1 r=%ld e=%d nz=%d ; ADD c2 r=%ld e=%d nz=%d distinct=%d",
-                r1, e1, p18_uuid_nonzero(c1), r2, e2, p18_uuid_nonzero(c2), !p18_uuid_equal(c1, c2)];
+            [[ProbeLog shared] log:@"probe19: A ADD c1 r=%ld e=%d nz=%d ; ADD c2 r=%ld e=%d nz=%d distinct=%d",
+                r1, e1, p19_uuid_nonzero(c1), r2, e2, p19_uuid_nonzero(c2), !p19_uuid_equal(c1, c2)];
             if (r1 == 0 && r2 == 0) {
                 uint8_t b1[60], b2[60];
-                long f1 = p18_add_flow((int)fd, c1, b1);
+                long f1 = p19_add_flow((int)fd, c1, b1);
                 int fe1 = errno;
                 uint64_t su2 = 0;
                 memcpy(&su1, b1 + 52, 8);
-                long f2 = p18_add_flow((int)fd, c2, b2);
+                long f2 = p19_add_flow((int)fd, c2, b2);
                 int fe2 = errno;
                 memcpy(&su2, b2 + 52, 8);
-                [[ProbeLog shared] log:@"probe18: A ADD_FLOW c1 r=%ld e=%d reg=%d stats=%d ; c2 r=%ld e=%d reg=%d stats=%d",
-                    f1, fe1, p18_uuid_nonzero(b1 + 16), su1 != 0,
-                    f2, fe2, p18_uuid_nonzero(b2 + 16), su2 != 0];
+                [[ProbeLog shared] log:@"probe19: A ADD_FLOW c1 r=%ld e=%d reg=%d stats=%d ; c2 r=%ld e=%d reg=%d stats=%d",
+                    f1, fe1, p19_uuid_nonzero(b1 + 16), su1 != 0,
+                    f2, fe2, p19_uuid_nonzero(b2 + 16), su2 != 0];
                 if (su1) {
                     volatile uint8_t t1 = *(volatile uint8_t *)(uintptr_t)su1;
                     (void)t1;
@@ -563,195 +517,146 @@ void ProbeVNLinkRace(void) {
                     volatile uint8_t t2 = *(volatile uint8_t *)(uintptr_t)su2;
                     (void)t2;
                 }
-                [[ProbeLog shared] log:@"probe18: A pre vec su1=%d su2=%d mapped=%d/%d (vec bit0=1 while arena alive)",
-                    p18_mapping_vec(su1), p18_mapping_vec(su2),
-                    p18_mapping_present(su1), p18_mapping_present(su2)];
-                {
-                    uint64_t ab0 = 0, as0 = 0, ab1 = 0, as1 = 0;
-                    int ar0 = p18_region_probe(su1, &ab0, &as0);
-                    int ar1 = p18_region_probe(su2, &ab1, &as1);
-                    [[ProbeLog shared] log:@"probe18: A pre safe su1=%d su2=%d region su1{rc=%d,base=%llu,size=%llu} su2{rc=%d,base=%llu,size=%llu}",
-                        p18_safe_read1(su1), p18_safe_read1(su2), ar0, ab0, as0, ar1, ab1, as1];
-                }
-                if (f1 == 0 && p18_uuid_nonzero(b1 + 16)) {
-                    long rr = p18_remove_flow((int)fd, b1 + 16);
+                [[ProbeLog shared] log:@"probe19: A pre vec su1=%d su2=%d mapped=%d/%d (vec bit0=1 while arena alive)",
+                    p19_mapping_vec(su1), p19_mapping_vec(su2),
+                    p19_mapping_present(su1), p19_mapping_present(su2)];
+                if (f1 == 0 && p19_uuid_nonzero(b1 + 16)) {
+                    long rr = p19_remove_flow((int)fd, b1 + 16);
                     int re = errno;
-                    [[ProbeLog shared] log:@"probe18: A REMOVE_FLOW c1 r=%ld e=%d", rr, re];
+                    [[ProbeLog shared] log:@"probe19: A REMOVE_FLOW c1 r=%ld e=%d", rr, re];
                 }
-                if (f2 == 0 && p18_uuid_nonzero(b2 + 16)) {
-                    long rr = p18_remove_flow((int)fd, b2 + 16);
+                if (f2 == 0 && p19_uuid_nonzero(b2 + 16)) {
+                    long rr = p19_remove_flow((int)fd, b2 + 16);
                     int re = errno;
-                    [[ProbeLog shared] log:@"probe18: A REMOVE_FLOW c2 r=%ld e=%d", rr, re];
+                    [[ProbeLog shared] log:@"probe19: A REMOVE_FLOW c2 r=%ld e=%d", rr, re];
                 }
-                long rc1 = p18_remove_client((int)fd, c1);
+                long rc1 = p19_remove_client((int)fd, c1);
                 int ec1 = errno;
-                long rc2 = p18_remove_client((int)fd, c2);
+                long rc2 = p19_remove_client((int)fd, c2);
                 int ec2 = errno;
-                [[ProbeLog shared] log:@"probe18: A REMOVE c1 r=%ld e=%d ; REMOVE c2 r=%ld e=%d", rc1, ec1, rc2, ec2];
+                [[ProbeLog shared] log:@"probe19: A REMOVE c1 r=%ld e=%d ; REMOVE c2 r=%ld e=%d", rc1, ec1, rc2, ec2];
             }
             close((int)fd);
-            [[ProbeLog shared] log:@"probe18: A post close vec su1=%d mapped=%d (expect vec bit0=0 unmapped if nai freed; bit0=1 => leak)",
-                p18_mapping_vec(su1), p18_mapping_present(su1)];
-            {
-                uint64_t pb = 0, ps = 0;
-                int pr = p18_region_probe(su1, &pb, &ps);
-                [[ProbeLog shared] log:@"probe18: A post close check su1: safe=%d vec=%d region_rc=%d",
-                    p18_safe_read1(su1), p18_mapping_vec(su1), pr];
-            }
+            [[ProbeLog shared] log:@"probe19: A post close vec su1=%d mapped=%d (expect vec bit0=0 unmapped if nai freed; bit0=1 => leak)",
+                p19_mapping_vec(su1), p19_mapping_present(su1)];
         }
     }
 
-    // ================= Phase B: burst REMOVE client (384 flows) vs adders =================
+    // ================= Phase B: ballast + burst REMOVE vs adders, increasing durations =================
     {
-        const double dur = 20.0;
-        atomic_store(&g_p18_stop, 0);
-        p18_reset_counters();
+        const double durs[] = { 0.5, 1.0, 2.0, 4.0, 8.0 };
+        const int natt = (int)(sizeof(durs) / sizeof(durs[0]));
+        for (int attempt = 0; attempt < natt; attempt++) {
+            const double dur = durs[attempt];
+            atomic_store(&g_p19_stop, 0);
+            p19_reset_counters();
 
-        errno = 0;
-        int fd = (int)syscall(SYS_NECP_OPEN, 0);
-        if (fd < 0) {
-            [[ProbeLog shared] log:@"probe18: B necp_open failed errno=%d", errno];
-            return;
-        }
-        uint64_t probe_uaddr = 0;
-        static struct p18_warg wargs[P18_ADDER_WORKERS];
-        memset(wargs, 0, sizeof(wargs));
-        int pre_ok = 0;
-        for (int i = 0; i < P18_ADDER_WORKERS; i++) {
-            wargs[i].kind = 1;
-            wargs[i].idx = i;
-            wargs[i].fd = fd;
-            uint8_t cid[16];
-            uint8_t buf[60];
-            memset(cid, 0, 16);
-            long r = p18_add_client(fd, cid);
-            int e = errno;
-            if (r == 0 && p18_uuid_nonzero(cid)) {
-                memcpy(wargs[i].cid, cid, 16);
-                long f = p18_add_flow(fd, wargs[i].cid, buf);
-                int fe = errno;
-                if (f == 0) {
-                    memcpy(wargs[i].regid, buf + 16, 16);
-                    pre_ok++;
-                    if (probe_uaddr == 0) {
-                        uint64_t su = 0;
-                        memcpy(&su, buf + 52, 8);
-                        if (su) probe_uaddr = su;
-                    }
-                } else {
-                    [[ProbeLog shared] log:@"probe18: B pre ADD_FLOW adder %d r=%ld e=%d", i, f, fe];
+            errno = 0;
+            int fd = (int)syscall(SYS_NECP_OPEN, 0);
+            if (fd < 0) {
+                [[ProbeLog shared] log:@"probe19: B%d necp_open failed errno=%d", attempt, errno];
+                return;
+            }
+
+            int ball_ok = 0;
+            uint64_t probe_uaddr = 0;
+            for (int c = 0; c < P19_BALL_CLIENTS; c++) {
+                uint8_t bcid[16];
+                memset(bcid, 0, 16);
+                long r = p19_add_client(fd, bcid);
+                if (r != 0) {
+                    atomic_fetch_add(&g_p19_ball_client_err, 1);
+                    continue;
                 }
-            } else {
-                [[ProbeLog shared] log:@"probe18: B pre ADD client adder %d r=%ld e=%d", i, r, e];
+                atomic_fetch_add(&g_p19_ball_client_ok, 1);
+                for (int k = 0; k < P19_BALL_FLOWS; k++) {
+                    uint8_t bbuf[60];
+                    long fr = p19_add_flow(fd, bcid, bbuf);
+                    if (fr == 0) {
+                        atomic_fetch_add(&g_p19_ball_flow_ok, 1);
+                        ball_ok++;
+                        uint64_t su = 0;
+                        memcpy(&su, bbuf + 52, 8);
+                        if (probe_uaddr == 0 && su) {
+                            probe_uaddr = su;
+                        }
+                    } else {
+                        atomic_fetch_add(&g_p19_ball_flow_err, 1);
+                        break;
+                    }
+                }
             }
-        }
-        [[ProbeLog shared] log:@"probe18: B fd=%d adders=%d pre_flow=%d burst_flows=%d probe_uaddr_nz=%d dur=%.0fs",
-            fd, P18_ADDER_WORKERS, pre_ok, P18_BURST_FLOWS, probe_uaddr != 0, dur];
 
-        pthread_t ath[P18_ADDER_WORKERS];
-        int astarted = 0;
-        for (int i = 0; i < P18_ADDER_WORKERS; i++) {
-            if (pthread_create(&ath[i], NULL, p18_worker, &wargs[i]) == 0) astarted++;
-        }
-        pthread_t bth;
-        int bstarted = (pthread_create(&bth, NULL, p18_burst_worker, (void *)(intptr_t)fd) == 0);
-        [[ProbeLog shared] log:@"probe18: B started adders=%d burst=%d", astarted, bstarted];
-
-        pthread_t mth;
-        int mstarted = 0;
-        atomic_store(&g_p18_mon_stop, 0);
-        g_p18_t0 = vnl_now();
-        if (probe_uaddr != 0) {
-            mstarted = (pthread_create(&mth, NULL, p18_monitor_thread, (void *)(uintptr_t)probe_uaddr) == 0);
-        }
-        [[ProbeLog shared] log:@"probe18: B monitor started=%d addr=%llu", mstarted, probe_uaddr];
-
-        double t0 = g_p18_t0;
-        double tlast = t0;
-        while ((vnl_now() - t0) < dur) {
-            usleep(250000);
-            double tl = vnl_now();
-            if (tl - tlast >= 2.0 && (tl - t0) < (dur - 0.3)) {
-                tlast = tl;
-                [[ProbeLog shared] log:@"probe18: B t=%.1f/%.0fs burst{cyc=%ld,add=%ld,stats=%ld,aerr=%ld,rm=%ld,rerr=%ld} add{cyc=%ld,af=%ld,rf=%ld,err=%ld}",
-                    tl - t0, dur,
-                    (long)atomic_load(&g_p18_burst_cycles), (long)atomic_load(&g_p18_burst_add_ok),
-                    (long)atomic_load(&g_p18_burst_add_stats), (long)atomic_load(&g_p18_burst_add_err),
-                    (long)atomic_load(&g_p18_burst_rm_ok), (long)atomic_load(&g_p18_burst_rm_err),
-                    (long)atomic_load(&g_p18_cycles), (long)atomic_load(&g_p18_add_flow_ok),
-                    (long)atomic_load(&g_p18_rm_flow_ok), (long)atomic_load(&g_p18_add_flow_err)];
+            static struct p19_warg wargs[P19_ADDER_WORKERS];
+            memset(wargs, 0, sizeof(wargs));
+            int pre_ok = 0;
+            for (int i = 0; i < P19_ADDER_WORKERS; i++) {
+                wargs[i].kind = 1;
+                wargs[i].idx = i;
+                wargs[i].fd = fd;
+                uint8_t cid[16];
+                uint8_t buf[60];
+                memset(cid, 0, 16);
+                long r = p19_add_client(fd, cid);
+                if (r == 0 && p19_uuid_nonzero(cid)) {
+                    memcpy(wargs[i].cid, cid, 16);
+                    long f = p19_add_flow(fd, wargs[i].cid, buf);
+                    if (f == 0) {
+                        memcpy(wargs[i].regid, buf + 16, 16);
+                        pre_ok++;
+                    }
+                }
             }
-        }
-        [[ProbeLog shared] log:@"probe18: B churn loop done, stopping burst{cyc=%ld,add=%ld,stats=%ld,aerr=%ld,rm=%ld,rerr=%ld} add{cyc=%ld,af=%ld,rf=%ld,err=%ld}",
-            (long)atomic_load(&g_p18_burst_cycles), (long)atomic_load(&g_p18_burst_add_ok),
-            (long)atomic_load(&g_p18_burst_add_stats), (long)atomic_load(&g_p18_burst_add_err),
-            (long)atomic_load(&g_p18_burst_rm_ok), (long)atomic_load(&g_p18_burst_rm_err),
-            (long)atomic_load(&g_p18_cycles), (long)atomic_load(&g_p18_add_flow_ok),
-            (long)atomic_load(&g_p18_rm_flow_ok), (long)atomic_load(&g_p18_add_flow_err)];
-        atomic_store(&g_p18_stop, 241);
-        for (int i = 0; i < P18_ADDER_WORKERS; i++) {
-            if (i < astarted) pthread_join(ath[i], NULL);
-        }
-        [[ProbeLog shared] log:@"probe18: B adders joined"];
-        if (bstarted) pthread_join(bth, NULL);
-        [[ProbeLog shared] log:@"probe18: B burst worker joined"];
+            [[ProbeLog shared] log:@"probe19: B%d fd=%d dur=%.1fs ballast=%d pre_flow=%d burst=%d probe_uaddr=%llu safe=%d vec=%d",
+                attempt, fd, dur, ball_ok, pre_ok, P19_BURST_FLOWS, probe_uaddr,
+                p19_safe_read(probe_uaddr), p19_mapping_vec(probe_uaddr)];
 
-        atomic_store(&g_p18_mon_stop, 1);
-        if (mstarted) pthread_join(mth, NULL);
-        [[ProbeLog shared] log:@"probe18: B monitor stopped chk=%ld mapped=%ld unmapped=%ld first_unmapped_ms=%ld",
-            (long)atomic_load(&g_p18_mon_checks), (long)atomic_load(&g_p18_mon_mapped),
-            (long)atomic_load(&g_p18_mon_unmapped), (long)atomic_load(&g_p18_mon_first_unmapped_ms)];
-
-        // SAFE post-join probes: never dereference probe_uaddr directly.
-        [[ProbeLog shared] log:@"probe18: B post-join marker old_addr=%llu", probe_uaddr];
-        int old_s = p18_safe_read1(probe_uaddr);
-        int old_v = p18_mapping_vec(probe_uaddr);
-        uint64_t old_base = 0, old_size = 0;
-        int old_r = p18_region_probe(probe_uaddr, &old_base, &old_size);
-        [[ProbeLog shared] log:@"probe18: B old check safe=%d vec=%d region_rc=%d base=%llu size=%llu",
-            old_s, old_v, old_r, old_base, old_size];
-
-        uint8_t late_cid[16];
-        uint8_t late_buf[60];
-        memset(late_cid, 0, 16);
-        memset(late_buf, 0, 60);
-        long late_ac = p18_add_client(fd, late_cid);
-        int late_ace = errno;
-        int late_ok = 0;
-        long late_af = -1;
-        int late_afe = 0;
-        uint64_t late_uaddr = 0;
-        if (late_ac == 0) {
-            late_af = p18_add_flow(fd, late_cid, late_buf);
-            late_afe = errno;
-            if (late_af == 0) {
-                memcpy(&late_uaddr, late_buf + 52, 8);
-                late_ok = 1;
+            pthread_t ath[P19_ADDER_WORKERS];
+            int astarted = 0;
+            for (int i = 0; i < P19_ADDER_WORKERS; i++) {
+                if (pthread_create(&ath[i], NULL, p19_worker, &wargs[i]) == 0) astarted++;
             }
-        }
-        [[ProbeLog shared] log:@"probe18: B late flow ac={r=%ld,e=%d} af={r=%ld,e=%d} late_uaddr=%llu",
-            late_ac, late_ace, late_af, late_afe, late_uaddr];
-        int new_s = p18_safe_read1(late_uaddr);
-        int new_v = p18_mapping_vec(late_uaddr);
-        uint64_t new_base = 0, new_size = 0;
-        int new_r = p18_region_probe(late_uaddr, &new_base, &new_size);
-        int same_region = (old_r == 0 && new_r == 0 && old_base == new_base && old_size == new_size) ? 1 : 0;
-        [[ProbeLog shared] log:@"probe18: B late check safe=%d vec=%d region_rc=%d base=%llu size=%llu same_region_as_old=%d",
-            new_s, new_v, new_r, new_base, new_size, same_region];
+            pthread_t bth;
+            int bstarted = (pthread_create(&bth, NULL, p19_burst_worker, (void *)(intptr_t)fd) == 0);
+            [[ProbeLog shared] log:@"probe19: B%d started adders=%d burst=%d", attempt, astarted, bstarted];
 
-        [[ProbeLog shared] log:@"probe18: B closing fd now pre_flow=%d old_uaddr=%llu old_safe=%d old_vec=%d late_ok=%d late_uaddr=%llu late_vec=%d same_region=%d (D>=1 => close-path free/stale panic; clean D<0 => late_vec bit0=1)",
-            pre_ok, probe_uaddr, old_s, old_v, late_ok, late_uaddr, new_v, same_region];
-        close(fd);
-        int old_s2 = p18_safe_read1(probe_uaddr);
-        int old_v2 = p18_mapping_vec(probe_uaddr);
-        int old_r2 = p18_region_probe(probe_uaddr, NULL, NULL);
-        int new_s2 = p18_safe_read1(late_uaddr);
-        int new_v2 = p18_mapping_vec(late_uaddr);
-        uint64_t nb2 = 0, ns2 = 0;
-        int new_r2 = p18_region_probe(late_uaddr, &nb2, &ns2);
-        [[ProbeLog shared] log:@"probe18: B post close old{safe=%d,vec=%d,reg=%d} late{safe=%d,vec=%d,reg=%d,base=%llu,size=%llu} late_mapped=%d (bit0=1 => overcount leak D<0; bit0=0 => D=0 or rotated)",
-            old_s2, old_v2, old_r2, new_s2, new_v2, new_r2, nb2, ns2, p18_mapping_present(late_uaddr)];
+            double t0 = vnl_now();
+            double tlast = t0;
+            while ((vnl_now() - t0) < dur) {
+                usleep(200000);
+                double tl = vnl_now();
+                if (tl - tlast >= 1.0 && (tl - t0) < (dur - 0.2)) {
+                    tlast = tl;
+                    [[ProbeLog shared] log:@"probe19: B%d t=%.1f/%.1fs burst{cyc=%ld,add=%ld,stats=%ld,aerr=%ld,rm=%ld,rerr=%ld} add{cyc=%ld,af=%ld,rf=%ld,err=%ld}",
+                        attempt, tl - t0, dur,
+                        (long)atomic_load(&g_p19_burst_cycles), (long)atomic_load(&g_p19_burst_add_ok),
+                        (long)atomic_load(&g_p19_burst_add_stats), (long)atomic_load(&g_p19_burst_add_err),
+                        (long)atomic_load(&g_p19_burst_rm_ok), (long)atomic_load(&g_p19_burst_rm_err),
+                        (long)atomic_load(&g_p19_cycles), (long)atomic_load(&g_p19_add_flow_ok),
+                        (long)atomic_load(&g_p19_rm_flow_ok), (long)atomic_load(&g_p19_add_flow_err)];
+                }
+            }
+            [[ProbeLog shared] log:@"probe19: B%d churn done, stopping burst{cyc=%ld,add=%ld,stats=%ld,aerr=%ld,rm=%ld,rerr=%ld} add{cyc=%ld,af=%ld,rf=%ld,err=%ld}",
+                attempt,
+                (long)atomic_load(&g_p19_burst_cycles), (long)atomic_load(&g_p19_burst_add_ok),
+                (long)atomic_load(&g_p19_burst_add_stats), (long)atomic_load(&g_p19_burst_add_err),
+                (long)atomic_load(&g_p19_burst_rm_ok), (long)atomic_load(&g_p19_burst_rm_err),
+                (long)atomic_load(&g_p19_cycles), (long)atomic_load(&g_p19_add_flow_ok),
+                (long)atomic_load(&g_p19_rm_flow_ok), (long)atomic_load(&g_p19_add_flow_err)];
+            atomic_store(&g_p19_stop, 241);
+            for (int i = 0; i < P19_ADDER_WORKERS; i++) {
+                if (i < astarted) pthread_join(ath[i], NULL);
+            }
+            [[ProbeLog shared] log:@"probe19: B%d adders joined", attempt];
+            if (bstarted) pthread_join(bth, NULL);
+            [[ProbeLog shared] log:@"probe19: B%d burst worker joined L_live=%d adders=%d probe_safe=%d vec=%d",
+                attempt, ball_ok + pre_ok, pre_ok, p19_safe_read(probe_uaddr), p19_mapping_vec(probe_uaddr)];
+            [[ProbeLog shared] log:@"probe19: B%d closing fd now (D>=1 => chain-cleared free then stale release VERIFY nai_use_count>0; D=0 clean; D<0 leak)", attempt];
+            close(fd);
+            [[ProbeLog shared] log:@"probe19: B%d closed cleanly without panic (D<=0 or no undercount at this duration); next attempt", attempt];
+            usleep(100000);
+        }
     }
 
-    [[ProbeLog shared] log:@"probe18: all attempts completed without panic"];
+    [[ProbeLog shared] log:@"probe19: all attempts completed without panic"];
 }
