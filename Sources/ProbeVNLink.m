@@ -524,7 +524,7 @@ static void p18_reset_counters(void) {
 }
 
 void ProbeVNLinkRace(void) {
-    [[ProbeLog shared] log:@"probe18: start (v17) NECP stats-arena race: 384-flow burst REMOVE releases vs ADD_FLOW retains"];
+    [[ProbeLog shared] log:@"probe18: start (v18) NECP stats-arena race: safe probes + mapping monitor + late-flow arena identity"];
 
     // ================= Phase A: capability + mincore vec oracle baseline =================
     {
