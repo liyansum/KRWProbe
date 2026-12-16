@@ -806,7 +806,7 @@ void ProbeVNLinkRace(void) {
                 (long)atomic_load(&g_p26_burst_rm_err),
                 (long)atomic_load(&g_p26_cycles), (long)atomic_load(&g_p26_add_flow_ok),
                 (long)atomic_load(&g_p26_rm_flow_ok), (long)atomic_load(&g_p26_add_flow_err),
-                vnl_now() - ta);
+                vnl_now() - ta];
             atomic_store(&g_p26_stop, 241);
             for (int i = 0; i < P26_ADDER_WORKERS; i++) {
                 if (i < astarted) pthread_join(ath[i], NULL);
