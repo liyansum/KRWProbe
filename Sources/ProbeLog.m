@@ -3,6 +3,7 @@
 #import <unistd.h>
 #import <time.h>
 #import <stdarg.h>
+#import <fcntl.h>
 
 NSString * const ProbeLogDidUpdateNotification = @"ProbeLogDidUpdateNotification";
 
@@ -31,6 +32,7 @@ static void AppendFile(NSString *path, NSString *line) {
     fprintf(f, "%s\n", line.UTF8String);
     fflush(f);
     fsync(fileno(f));
+    (void)fcntl(fileno(f), F_FULLFSYNC, 0);
     fclose(f);
 }
 
