@@ -4,7 +4,7 @@
 
 // Minimal build: only the vnode_link_lock / vnode_suspend protocol probe.
 //   safe queue : env, vnlink      (single-threaded capability check)
-//   risky queue: probe38          (vm_region_64 detector; external-callout tolerant pre-close D readout with 5 attempts; no-fire/anomaly adds 4 flows and leaves fdA open; D1 close+512 burst+promotion; D2/3 skip fdA; all non-D1 attempts continue without panic)
+//   risky queue: probe39          (longer churn 2.2/2.6/3.0/2.4/2.8s; vm_region_64 detector; early +1 flow after D1 arm protects D2 count=3, +1 at 1.5s protects D3; D1 close+burst+promotion; D2/3 skip; no-fire/anomaly harden +4 and continue)
 // All legacy probes (ANE, AVE, AVD, VT matrix, Scaler, GPU, JPEG, IGMP, spec,
 // IOSurface, NECP, fw dump, reach) were removed from this build.
 
@@ -26,7 +26,7 @@
 }
 
 - (NSArray<NSString *> *)riskyNames {
-    return @[ @"probe38" ];
+    return @[ @"probe39" ];
 }
 
 - (NSArray<NSString *> *)aneNames {
@@ -38,7 +38,7 @@
 }
 
 - (void)runRiskyQueue {
-    [self runQueue:self.riskyNames key:@"riskyIndexV63"];
+    [self runQueue:self.riskyNames key:@"riskyIndexV64"];
 }
 
 - (void)runANEQueue {
@@ -47,12 +47,12 @@
 
 - (void)skipRisky {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    NSInteger i = [d integerForKey:@"riskyIndexV63"];
+    NSInteger i = [d integerForKey:@"riskyIndexV64"];
     NSInteger n = (NSInteger)self.riskyNames.count;
     if (i < 0) i = 0;
     if (i < n) i++;
-    [d setInteger:i forKey:@"riskyIndexV63"];
-    [d removeObjectForKey:@"riskyIndexV63.last"];
+    [d setInteger:i forKey:@"riskyIndexV64"];
+    [d removeObjectForKey:@"riskyIndexV64.last"];
     [d synchronize];
     [[ProbeLog shared] log:@"skip: risky queue -> %ld/%lu", (long)i, (unsigned long)n];
 }
@@ -171,7 +171,7 @@ static NSString *QueueResetPath(void) {
 - (void)runProbeNamed:(NSString *)name {
     if ([name isEqualToString:@"env"])         { ProbeEnv(); return; }
     if ([name isEqualToString:@"vnlink"])      { ProbeVNLink(); return; }
-    if ([name isEqualToString:@"probe38"]) { ProbeVNLinkRace(); return; }
+    if ([name isEqualToString:@"probe39"]) { ProbeVNLinkRace(); return; }
     if ([name isEqualToString:@"probe29"]) { ProbeVNLinkRace(); return; }
     if ([name isEqualToString:@"probe28"]) { ProbeVNLinkRace(); return; }
     if ([name isEqualToString:@"probe27"]) { ProbeVNLinkRace(); return; }
@@ -184,7 +184,7 @@ static NSString *QueueResetPath(void) {
                              @"safeIndexV12", @"safeIndexV12.last", @"safeIndexV10.last", @"safeIndexV11.last",
                              @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"riskyIndexV12",
                              @"riskyIndexV13", @"riskyIndexV14", @"riskyIndexV15", @"riskyIndexV16", @"riskyIndexV17",
-                             @"riskyIndexV26", @"riskyIndexV27", @"riskyIndexV33", @"riskyIndexV50", @"riskyIndexV51", @"riskyIndexV63", @"riskyIndexV26.last", @"riskyIndexV27.last", @"riskyIndexV33.last", @"riskyIndexV50.last", @"riskyIndexV51.last", @"riskyIndexV63.last",
+                             @"riskyIndexV26", @"riskyIndexV27", @"riskyIndexV33", @"riskyIndexV50", @"riskyIndexV51", @"riskyIndexV64", @"riskyIndexV26.last", @"riskyIndexV27.last", @"riskyIndexV33.last", @"riskyIndexV50.last", @"riskyIndexV51.last", @"riskyIndexV64.last",
                              @"aneIndexV1", @"aneIndexV2", @"aneIndexV1.last", @"aneIndexV2.last", @"aneLoadOK" ]) {
         [d removeObjectForKey:key];
     }
@@ -199,9 +199,9 @@ static NSString *QueueResetPath(void) {
 - (NSString *)status {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     NSInteger s = [d integerForKey:@"safeIndexV12"];
-    NSInteger r = [d integerForKey:@"riskyIndexV63"];
+    NSInteger r = [d integerForKey:@"riskyIndexV64"];
     NSString *sl = [d stringForKey:@"safeIndexV12.last"];
-    NSString *rl = [d stringForKey:@"riskyIndexV63.last"];
+    NSString *rl = [d stringForKey:@"riskyIndexV64.last"];
     return [NSString stringWithFormat:@"safe=%ld/%lu last=%@  risky=%ld/%lu last=%@",
             (long)s, (unsigned long)self.safeNames.count, sl ?: @"-",
             (long)r, (unsigned long)self.riskyNames.count, rl ?: @"-"];
