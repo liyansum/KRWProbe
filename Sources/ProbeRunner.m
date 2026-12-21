@@ -4,7 +4,7 @@
 
 // Minimal build: only the vnode_link_lock / vnode_suspend protocol probe.
 //   safe queue : env, vnlink      (single-threaded capability check)
-//   risky queue: probe44          (mega-batch v2: D2/D3 blind normalization: 15/30 release-train rounds (64-flow REMOVE_CLIENT || single REMOVE_FLOW, absolute start sweep 0-300us, 2 guard flows, one D1 read after all rounds); normalized D1 -> confirmation -> close/burst -> Y-existence check -> remove2/burst fd -> promotion/reclaim/MATCH; D0/nonfire/confirm-fail harden+next; queue riskyIndexV69)
+//   risky queue: probe45          (probe44 + ADD_FLOW fallback across anchor/adder5/extra pool clients and exact errno logging; READ_ERR hardens and continues instead of aborting; guards/confirmation/normalization protection use same fallback; blind 15/30 release-train normalization + D1 re-read + confirmation + close/Y-check/promotion; queue riskyIndexV70)
 // All legacy probes (ANE, AVE, AVD, VT matrix, Scaler, GPU, JPEG, IGMP, spec,
 // IOSurface, NECP, fw dump, reach) were removed from this build.
 
@@ -26,7 +26,7 @@
 }
 
 - (NSArray<NSString *> *)riskyNames {
-    return @[ @"probe44" ];
+    return @[ @"probe45" ];
 }
 
 - (NSArray<NSString *> *)aneNames {
@@ -38,7 +38,7 @@
 }
 
 - (void)runRiskyQueue {
-    [self runQueue:self.riskyNames key:@"riskyIndexV69"];
+    [self runQueue:self.riskyNames key:@"riskyIndexV70"];
 }
 
 - (void)runANEQueue {
@@ -47,12 +47,12 @@
 
 - (void)skipRisky {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    NSInteger i = [d integerForKey:@"riskyIndexV69"];
+    NSInteger i = [d integerForKey:@"riskyIndexV70"];
     NSInteger n = (NSInteger)self.riskyNames.count;
     if (i < 0) i = 0;
     if (i < n) i++;
-    [d setInteger:i forKey:@"riskyIndexV69"];
-    [d removeObjectForKey:@"riskyIndexV69.last"];
+    [d setInteger:i forKey:@"riskyIndexV70"];
+    [d removeObjectForKey:@"riskyIndexV70.last"];
     [d synchronize];
     [[ProbeLog shared] log:@"skip: risky queue -> %ld/%lu", (long)i, (unsigned long)n];
 }
@@ -171,7 +171,7 @@ static NSString *QueueResetPath(void) {
 - (void)runProbeNamed:(NSString *)name {
     if ([name isEqualToString:@"env"])         { ProbeEnv(); return; }
     if ([name isEqualToString:@"vnlink"])      { ProbeVNLink(); return; }
-    if ([name isEqualToString:@"probe44"]) { ProbeVNLinkRace(); return; }
+    if ([name isEqualToString:@"probe45"]) { ProbeVNLinkRace(); return; }
     if ([name isEqualToString:@"probe29"]) { ProbeVNLinkRace(); return; }
     if ([name isEqualToString:@"probe28"]) { ProbeVNLinkRace(); return; }
     if ([name isEqualToString:@"probe27"]) { ProbeVNLinkRace(); return; }
@@ -184,7 +184,7 @@ static NSString *QueueResetPath(void) {
                              @"safeIndexV12", @"safeIndexV12.last", @"safeIndexV10.last", @"safeIndexV11.last",
                              @"riskyIndex", @"riskyIndexV9", @"riskyIndexV10", @"riskyIndexV11", @"riskyIndexV12",
                              @"riskyIndexV13", @"riskyIndexV14", @"riskyIndexV15", @"riskyIndexV16", @"riskyIndexV17",
-                             @"riskyIndexV26", @"riskyIndexV27", @"riskyIndexV33", @"riskyIndexV50", @"riskyIndexV51", @"riskyIndexV69", @"riskyIndexV26.last", @"riskyIndexV27.last", @"riskyIndexV33.last", @"riskyIndexV50.last", @"riskyIndexV51.last", @"riskyIndexV69.last",
+                             @"riskyIndexV26", @"riskyIndexV27", @"riskyIndexV33", @"riskyIndexV50", @"riskyIndexV51", @"riskyIndexV70", @"riskyIndexV26.last", @"riskyIndexV27.last", @"riskyIndexV33.last", @"riskyIndexV50.last", @"riskyIndexV51.last", @"riskyIndexV70.last",
                              @"aneIndexV1", @"aneIndexV2", @"aneIndexV1.last", @"aneIndexV2.last", @"aneLoadOK" ]) {
         [d removeObjectForKey:key];
     }
@@ -199,9 +199,9 @@ static NSString *QueueResetPath(void) {
 - (NSString *)status {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     NSInteger s = [d integerForKey:@"safeIndexV12"];
-    NSInteger r = [d integerForKey:@"riskyIndexV69"];
+    NSInteger r = [d integerForKey:@"riskyIndexV70"];
     NSString *sl = [d stringForKey:@"safeIndexV12.last"];
-    NSString *rl = [d stringForKey:@"riskyIndexV69.last"];
+    NSString *rl = [d stringForKey:@"riskyIndexV70.last"];
     return [NSString stringWithFormat:@"safe=%ld/%lu last=%@  risky=%ld/%lu last=%@",
             (long)s, (unsigned long)self.safeNames.count, sl ?: @"-",
             (long)r, (unsigned long)self.riskyNames.count, rl ?: @"-"];
